@@ -29,7 +29,7 @@ Built for a household: you, your partner, and maybe one or two friends. Open sou
 | Answers that include a source jump link | 100% of answers drawn from your data |
 | Privacy leaks across members (tested) | 0 |
 | History imported on day 1 | 100% of existing server messages |
-| AI spend | Covered by your subscription where allowed. API spend under a few $/month, measured, with a hard cap. |
+| AI spend | **$0.** The bot runs on Gemini's free tier and stays inside its daily limits on its own. |
 
 ### Showcase targets (LinkedIn and portfolio)
 - Public repo with a sharp README, a 60-second demo GIF or video, and an architecture diagram.
@@ -46,7 +46,7 @@ Built for a household: you, your partner, and maybe one or two friends. Open sou
  (type, share reels, upload photos)            ("log this", "what did I save about…")
             │                                               │
             ▼                                               ▼
- ┌──────────────────────────── Commonplace (one process, runs at home) ───────────────────┐
+ ┌──────────────────────────── Commonplace (one process, free cloud server) ───────────────────┐
  │ Discord gateway (discord.js) ── every message, edit, reaction                          │
  │        │                                                                               │
  │        ▼                                                                               │
@@ -77,8 +77,9 @@ Built for a household: you, your partner, and maybe one or two friends. Open sou
 | Interface | **Your existing Discord server** | You already live there. Phone share sheet and notifications come free. |
 | Language | **TypeScript** (discord.js + Claude Agent SDK TS) | Best Discord library. The SDK is first-class in TS. Same language as the official plugin. |
 | Storage | **SQLite** (+ FTS5; `sqlite-vec` later if needed) | One file, zero ops, easy backup. Plenty for 4 users. |
-| AI | **A swappable "brain" interface.** Claude via Agent SDK, with a subscription token *where Anthropic's terms allow personal use*, or an API key. A small model for triage, a large one for answers and reviews. | Respects your subscriptions without betting the project on a policy grey area. Open-source users can bring their own key. |
-| Hosting | **A machine at home** (always-on PC, Mac mini or Raspberry Pi 5) via Docker | YouTube blocks cloud IPs. It's free, and your data stays home. A $5 VPS is the fallback. |
+| AI (always-on bot) | **Gemini free API**, behind a swappable "brain" interface. A quick model for nearly everything, a smarter one for the weekly review. | Free, and allowed. Anthropic's rules don't let a bot that serves other people (your partner, friends) run on a Claude Pro login. |
+| AI (your own deep thinking) | **Claude Pro, from the Claude app**, connected to Commonplace through a custom connector (Phase 4) | That's ordinary use of your own subscription. Good for private reflection, too, since save-only channels never go to Gemini. |
+| Hosting | **Google Cloud's free e2-micro server** | $0, always on. Gemini watches YouTube links itself, so YouTube's block on cloud servers doesn't matter. |
 | Public URL for MCP | **Cloudflare Tunnel** | Free HTTPS with no port forwarding. Claude.ai connectors require public HTTPS. |
 | Collections in Discord | **Forum channels with tags** for libraries (videos, quotes, projects, gifts-per-person). **Text channels** for logs and chat. | Forums give native browsable lists with tag filters on mobile. |
 | Interaction style | **Reactions and buttons, not slash commands.** Corrections by replying in plain English ("no, that's for Mom"). | It's the "no commands" goal. Slash commands still exist as power-user extras. |
@@ -160,15 +161,31 @@ It's a real taste of "post → AI files and replies". Limits: it runs only while
 | Risk | Mitigation |
 |---|---|
 | Subscription-auth terms change or disallow SDK use | Swappable brain. An API-key mode with a cheap triage model and a spending cap. Phase 0 uses the officially supported Channels path. |
-| Instagram or YouTube scraping breaks | Caption- or title-only fallback. Keep yt-dlp updated. Run at home to avoid IP blocks. |
+| Instagram scraping breaks | Caption-only fallback, then "saved the link and your note". `deploy/update.sh` keeps yt-dlp fresh. YouTube is read by Gemini directly, so no scraping. |
 | AI files something wrong | Reaction feedback, one-tap fix, `#bot-log` undo, and corrections fed back as examples. Accuracy is measured by evals. |
 | Server architect wrecks the server | Always preview → approve. Snapshot before changes. Never deletes messages. Content is moved by re-posting with links. |
 | Partner privacy | Visibility tags enforced in code. Automated leak tests. Private-by-default for journal, relationship and health. |
-| Home machine goes offline | Docker restart policy. Health ping to your DMs. Messages are backfilled when it comes back. |
+| Server goes offline | systemd restarts it automatically. Anything posted while it was down is caught up on restart. |
 
-## 5. Decisions needed from you
-1. **Where will it run?** An always-on home computer (which OS?), a Raspberry Pi you'd buy, or a small cloud VPS?
-2. **Which AI plans do you have?** Claude Pro, Max or Ultra? ChatGPT Plus, Pro or Business? Are you OK adding a capped API key (likely a few $/month) for the always-on sorting?
-3. **Privacy with your partner:** should she get her own private category, with shared spaces for "us"?
-4. **Phone:** iPhone or Android? This affects the share-sheet flow.
-5. **Bot name and personality.**
+## 5. Decisions made
+| Question | Answer |
+|---|---|
+| Where it runs | Free cloud: Google Cloud e2-micro (see [SETUP.md](SETUP.md)) |
+| AI | Gemini free API for the bot. Claude Pro used by you, through the Claude app. ChatGPT (CSU Edu plan): connectors that write need your school's admin to turn on developer mode, so the fallback is share or paste into #inbox. |
+| Privacy | Partner is on board. Every channel can be **full**, **save-only** (never sent to the AI), or **off** (ignored, and anything saved earlier is deleted). Each person gets a private journal. |
+| Phone | iPhone: Share → Discord → #inbox |
+| Personality | Slightly fun and witty. Zero jargon. Cut anything that doesn't help you understand. |
+
+## 6. What's built (December 2026)
+- ✅ Saves every message, including all old history (backfilled at startup, filed slowly in the background within the free limits)
+- ✅ Sorts every new message, no commands; reacts with the bucket's emoji; copies items dropped in #inbox to their home channel
+- ✅ Fix by replying to the bot's card; ❌ to undo
+- ✅ YouTube summaries (Gemini watches the video), articles, Instagram/TikTok reels (yt-dlp when possible, caption otherwise)
+- ✅ Living lists pinned in each bucket's channel (gift ideas grouped by person, projects by project)
+- ✅ Answers in #ask, by @mention, or in DMs, with jump links; never shows anyone something they can't already see
+- ✅ Reminders from plain language, repeating ones too, with Done / +1 hour / Tomorrow buttons
+- ✅ Sunday weekly review
+- ✅ `/setup` preview-then-build layout; `/mode`, `/modes`, `/status`, `/review`, `/export`
+- ✅ Channel modes: full / save-only / off
+- ✅ Free-tier guard: paces requests, keeps a reserve for live use, falls back from the smart model to the quick one
+- ⏭️ Next: Google Calendar, Claude connector (log chats, ask from the Claude app), skin/health charts from photos and scores, AI "gardener" that suggests server changes, classifier accuracy tests on real messages

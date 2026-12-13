@@ -1,0 +1,62 @@
+// All settings come from environment variables (see .env.example).
+
+function env(name: string, fallback?: string): string {
+  const value = process.env[name] ?? fallback;
+  if (value === undefined || value === "") {
+    throw new Error(`Missing setting ${name}. Add it to your .env file (see .env.example).`);
+  }
+  return value;
+}
+
+function num(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (Number.isNaN(n)) throw new Error(`${name} should be a number, got "${raw}"`);
+  return n;
+}
+
+export interface ModelLimits {
+  model: string;
+  perMinute: number;
+  perDay: number;
+}
+
+export interface Config {
+  discordToken: string;
+  geminiKey: string;
+  fast: ModelLimits;
+  smart: ModelLimits;
+  timezone: string;
+  dbPath: string;
+  /** Requests per day kept free for live questions; history filing only uses what's left. */
+  dailyReserve: number;
+  reviewDay: number; // 0 = Sunday
+  reviewHour: number;
+  ytDlpPath: string | null;
+  ytDlpCookies: string | null;
+}
+
+export function loadConfig(): Config {
+  return {
+    discordToken: env("DISCORD_TOKEN"),
+    geminiKey: env("GEMINI_API_KEY"),
+    fast: {
+      model: env("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"),
+      perMinute: num("GEMINI_FAST_PER_MINUTE", 15),
+      perDay: num("GEMINI_FAST_PER_DAY", 500),
+    },
+    smart: {
+      model: env("GEMINI_SMART_MODEL", "gemini-3.8-flash"),
+      perMinute: num("GEMINI_SMART_PER_MINUTE", 5),
+      perDay: num("GEMINI_SMART_PER_DAY", 20),
+    },
+    timezone: env("TIMEZONE", "America/Los_Angeles"),
+    dbPath: env("DB_PATH", "data/commonplace.db"),
+    dailyReserve: num("DAILY_RESERVE", 150),
+    reviewDay: num("REVIEW_DAY", 0),
+    reviewHour: num("REVIEW_HOUR", 18),
+    ytDlpPath: process.env.YT_DLP_PATH || null,
+    ytDlpCookies: process.env.YT_DLP_COOKIES || null,
+  };
+}
