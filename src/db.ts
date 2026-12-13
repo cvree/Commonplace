@@ -1,0 +1,628 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
+/**
+ * How Commonplace treats a channel.
+ * - full: saved, searchable, and read by the AI (filing, summaries, answers)
+ * - save: saved and keyword-searchable, but NEVER sent to the AI
+ * - off:  ignored completely; nothing is saved
+ */
+export type ChannelMode = "full" | "save" | "off";
+export const CHANNEL_MODES: ChannelMode[] = ["full", "save", "off"];
+
+export interface StoredMessage {
+  id: string;
+  guild_id: string;
+  channel_id: string;
+  author_id: string;
+  author_name: string;
+  content: string;
+  attachments: string; // JSON array of {name, url, type}
+  created_at: number;
+  reply_to: string | null;
+  filed: number; // 0 = not yet, 1 = filed, 2 = nothing to file
+}
+
+export interface Entry {
+  message_id: string;
+  kind: string;
+  collection: string;
+  title: string;
+  summary: string;
+  tags: string[];
+  group_key: string | null;
+  card_channel_id: string | null;
+  card_message_id: string | null;
+  created_at: number;
+}
+
+export interface LinkRow {
+  message_id: string;
+  url: string;
+  platform: string;
+  status: "pending" | "done" | "failed";
+  title: string | null;
+  summary: string | null;
+  attempts: number;
+}
+
+export interface Reminder {
+  id: number;
+  guild_id: string;
+  user_id: string;
+  channel_id: string;
+  text: string;
+  due_at: number;
+  repeat: string | null;
+  source_message_id: string | null;
+  status: "pending" | "done";
+}
+
+export interface MetricPoint {
+  author_name: string;
+  name: string;
+  value: number;
+  unit: string;
+  at: number;
+}
+
+export interface SearchHit {
+  message_id: string;
+  channel_id: string;
+  author_name: string;
+  content: string;
+  created_at: number;
+  title: string | null;
+  summary: string | null;
+  collection: string | null;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS channels (
+  id TEXT PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'full',
+  collection TEXT,
+  last_backfilled_id TEXT
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  content TEXT NOT NULL,
+  attachments TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  reply_to TEXT,
+  filed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel_id, created_at);
+CREATE INDEX IF NOT EXISTS messages_unfiled ON messages(filed, created_at);
+CREATE TABLE IF NOT EXISTS entries (
+  message_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  collection TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '[]',
+  group_key TEXT,
+  card_channel_id TEXT,
+  card_message_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS entries_collection ON entries(collection, created_at);
+CREATE TABLE IF NOT EXISTS links (
+  message_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  title TEXT,
+  summary TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (message_id, url)
+);
+CREATE TABLE IF NOT EXISTS reminders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  due_at INTEGER NOT NULL,
+  repeat TEXT,
+  source_message_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE INDEX IF NOT EXISTS reminders_due ON reminders(status, due_at);
+CREATE TABLE IF NOT EXISTS lists (
+  guild_id TEXT NOT NULL,
+  collection TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  PRIMARY KEY (guild_id, collection)
+);
+CREATE TABLE IF NOT EXISTS usage (
+  day TEXT NOT NULL,
+  model TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, model)
+);
+CREATE TABLE IF NOT EXISTS state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS media (
+  message_id TEXT PRIMARY KEY,
+  description TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS metrics (
+  message_id TEXT NOT NULL,
+  guild_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  name TEXT NOT NULL,
+  value REAL NOT NULL,
+  unit TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, name)
+);
+CREATE INDEX IF NOT EXISTS metrics_at ON metrics(guild_id, at);
+CREATE TABLE IF NOT EXISTS calendars (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  calendar_id TEXT NOT NULL,
+  PRIMARY KEY (guild_id, user_id)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+  message_id UNINDEXED,
+  channel_id UNINDEXED,
+  body,
+  tokenize = 'porter unicode61'
+);
+`;
+
+export class Store {
+  readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    this.db.exec(SCHEMA);
+  }
+
+  // ---------- channels ----------
+
+  upsertChannel(id: string, guildId: string, name: string, defaultMode: ChannelMode): void {
+    this.db
+      .prepare(
+        `INSERT INTO channels (id, guild_id, name, mode) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name`,
+      )
+      .run(id, guildId, name, defaultMode);
+  }
+
+  channelMode(id: string): ChannelMode | null {
+    const row = this.db.prepare("SELECT mode FROM channels WHERE id = ?").get(id) as
+      | { mode: ChannelMode }
+      | undefined;
+    return row?.mode ?? null;
+  }
+
+  setChannelMode(id: string, mode: ChannelMode): void {
+    this.db.prepare("UPDATE channels SET mode = ? WHERE id = ?").run(mode, id);
+    if (mode === "off") this.forgetChannel(id);
+  }
+
+  setChannelCollection(id: string, collection: string | null): void {
+    this.db.prepare("UPDATE channels SET collection = ? WHERE id = ?").run(collection, id);
+  }
+
+  channels(guildId: string): { id: string; name: string; mode: ChannelMode; collection: string | null }[] {
+    return this.db
+      .prepare("SELECT id, name, mode, collection FROM channels WHERE guild_id = ? ORDER BY name")
+      .all(guildId) as any;
+  }
+
+  channelsWithMode(guildId: string, mode: ChannelMode): string[] {
+    return (
+      this.db.prepare("SELECT id FROM channels WHERE guild_id = ? AND mode = ?").all(guildId, mode) as {
+        id: string;
+      }[]
+    ).map((r) => r.id);
+  }
+
+  lastBackfilled(id: string): string | null {
+    const row = this.db.prepare("SELECT last_backfilled_id FROM channels WHERE id = ?").get(id) as
+      | { last_backfilled_id: string | null }
+      | undefined;
+    return row?.last_backfilled_id ?? null;
+  }
+
+  setLastBackfilled(id: string, messageId: string): void {
+    this.db.prepare("UPDATE channels SET last_backfilled_id = ? WHERE id = ?").run(messageId, id);
+  }
+
+  /** Delete everything saved from a channel (used when a channel is switched off). */
+  forgetChannel(id: string): void {
+    const ids = (
+      this.db.prepare("SELECT id FROM messages WHERE channel_id = ?").all(id) as { id: string }[]
+    ).map((r) => r.id);
+    for (const mid of ids) this.deleteMessage(mid);
+    this.db.prepare("UPDATE channels SET last_backfilled_id = NULL WHERE id = ?").run(id);
+  }
+
+  // ---------- messages ----------
+
+  saveMessage(m: Omit<StoredMessage, "filed"> & { filed?: number }): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO messages (id, guild_id, channel_id, author_id, author_name, content, attachments, created_at, reply_to, filed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
+      )
+      .run(
+        m.id,
+        m.guild_id,
+        m.channel_id,
+        m.author_id,
+        m.author_name,
+        m.content,
+        m.attachments,
+        m.created_at,
+        m.reply_to,
+        m.filed ?? 0,
+      );
+    if (result.changes > 0) this.reindex(m.id);
+    return result.changes > 0;
+  }
+
+  updateMessageContent(id: string, content: string): void {
+    this.db.prepare("UPDATE messages SET content = ? WHERE id = ?").run(content, id);
+    this.reindex(id);
+  }
+
+  message(id: string): StoredMessage | null {
+    return (this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as unknown as StoredMessage) ?? null;
+  }
+
+  deleteMessage(id: string): void {
+    this.db.prepare("DELETE FROM messages WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM entries WHERE message_id = ?").run(id);
+    this.db.prepare("DELETE FROM links WHERE message_id = ?").run(id);
+    this.db.prepare("DELETE FROM media WHERE message_id = ?").run(id);
+    this.db.prepare("DELETE FROM metrics WHERE message_id = ?").run(id);
+    this.db.prepare("DELETE FROM search WHERE message_id = ?").run(id);
+  }
+
+  markFiled(id: string, value: 0 | 1 | 2): void {
+    this.db.prepare("UPDATE messages SET filed = ? WHERE id = ?").run(value, id);
+  }
+
+  /** Oldest unfiled messages from AI-readable ("full") channels. */
+  unfiled(limit: number): StoredMessage[] {
+    return this.db
+      .prepare(
+        `SELECT m.* FROM messages m JOIN channels c ON c.id = m.channel_id
+         WHERE m.filed = 0 AND c.mode = 'full'
+         ORDER BY m.created_at DESC LIMIT ?`,
+      )
+      .all(limit) as unknown as StoredMessage[];
+  }
+
+  messagesSince(guildId: string, since: number, channelIds: string[]): StoredMessage[] {
+    if (channelIds.length === 0) return [];
+    const marks = channelIds.map(() => "?").join(",");
+    return this.db
+      .prepare(
+        `SELECT * FROM messages WHERE guild_id = ? AND created_at >= ? AND channel_id IN (${marks})
+         ORDER BY created_at`,
+      )
+      .all(guildId, since, ...channelIds) as unknown as StoredMessage[];
+  }
+
+  // ---------- entries ----------
+
+  saveEntry(e: Omit<Entry, "card_channel_id" | "card_message_id"> & Partial<Entry>): void {
+    this.db
+      .prepare(
+        `INSERT INTO entries (message_id, kind, collection, title, summary, tags, group_key, card_channel_id, card_message_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(message_id) DO UPDATE SET kind = excluded.kind, collection = excluded.collection,
+           title = excluded.title, summary = excluded.summary, tags = excluded.tags, group_key = excluded.group_key`,
+      )
+      .run(
+        e.message_id,
+        e.kind,
+        e.collection,
+        e.title,
+        e.summary,
+        JSON.stringify(e.tags),
+        e.group_key,
+        e.card_channel_id ?? null,
+        e.card_message_id ?? null,
+        e.created_at,
+      );
+    this.reindex(e.message_id);
+  }
+
+  setEntryCard(messageId: string, channelId: string | null, cardId: string | null): void {
+    this.db
+      .prepare("UPDATE entries SET card_channel_id = ?, card_message_id = ? WHERE message_id = ?")
+      .run(channelId, cardId, messageId);
+  }
+
+  entry(messageId: string): Entry | null {
+    const row = this.db.prepare("SELECT * FROM entries WHERE message_id = ?").get(messageId) as any;
+    return row ? { ...row, tags: JSON.parse(row.tags) } : null;
+  }
+
+  entryByCard(cardId: string): Entry | null {
+    const row = this.db.prepare("SELECT * FROM entries WHERE card_message_id = ?").get(cardId) as any;
+    return row ? { ...row, tags: JSON.parse(row.tags) } : null;
+  }
+
+  deleteEntry(messageId: string): void {
+    this.db.prepare("DELETE FROM entries WHERE message_id = ?").run(messageId);
+    this.reindex(messageId);
+  }
+
+  entriesIn(guildId: string, collection: string, limit = 60): (Entry & { channel_id: string })[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT e.*, m.channel_id FROM entries e JOIN messages m ON m.id = e.message_id
+           WHERE m.guild_id = ? AND e.collection = ? ORDER BY e.created_at DESC LIMIT ?`,
+        )
+        .all(guildId, collection, limit) as any[]
+    ).map((r) => ({ ...r, tags: JSON.parse(r.tags) }));
+  }
+
+  entriesSince(guildId: string, since: number): (Entry & { channel_id: string; author_name: string })[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT e.*, m.channel_id, m.author_name FROM entries e JOIN messages m ON m.id = e.message_id
+           WHERE m.guild_id = ? AND e.created_at >= ? ORDER BY e.created_at`,
+        )
+        .all(guildId, since) as any[]
+    ).map((r) => ({ ...r, tags: JSON.parse(r.tags) }));
+  }
+
+  // ---------- links ----------
+
+  addLink(messageId: string, url: string, platform: string): void {
+    this.db
+      .prepare("INSERT INTO links (message_id, url, platform) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+      .run(messageId, url, platform);
+  }
+
+  pendingLinks(limit: number): LinkRow[] {
+    return this.db
+      .prepare(
+        `SELECT l.* FROM links l JOIN messages m ON m.id = l.message_id JOIN channels c ON c.id = m.channel_id
+         WHERE l.status = 'pending' AND c.mode = 'full' AND l.attempts < 3
+         ORDER BY m.created_at DESC LIMIT ?`,
+      )
+      .all(limit) as unknown as LinkRow[];
+  }
+
+  finishLink(messageId: string, url: string, status: "done" | "failed", title: string | null, summary: string | null): void {
+    this.db
+      .prepare(
+        "UPDATE links SET status = ?, title = ?, summary = ?, attempts = attempts + 1 WHERE message_id = ? AND url = ?",
+      )
+      .run(status, title, summary, messageId, url);
+    this.reindex(messageId);
+  }
+
+  bumpLinkAttempt(messageId: string, url: string): void {
+    this.db.prepare("UPDATE links SET attempts = attempts + 1 WHERE message_id = ? AND url = ?").run(messageId, url);
+  }
+
+  linksFor(messageId: string): LinkRow[] {
+    return this.db.prepare("SELECT * FROM links WHERE message_id = ?").all(messageId) as unknown as LinkRow[];
+  }
+
+  // ---------- reminders ----------
+
+  addReminder(r: Omit<Reminder, "id" | "status">): number {
+    const result = this.db
+      .prepare(
+        `INSERT INTO reminders (guild_id, user_id, channel_id, text, due_at, repeat, source_message_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(r.guild_id, r.user_id, r.channel_id, r.text, r.due_at, r.repeat, r.source_message_id);
+    return Number(result.lastInsertRowid);
+  }
+
+  dueReminders(now: number): Reminder[] {
+    return this.db
+      .prepare("SELECT * FROM reminders WHERE status = 'pending' AND due_at <= ? ORDER BY due_at")
+      .all(now) as unknown as Reminder[];
+  }
+
+  upcomingReminders(guildId: string, until: number): Reminder[] {
+    return this.db
+      .prepare(
+        "SELECT * FROM reminders WHERE guild_id = ? AND status = 'pending' AND due_at <= ? ORDER BY due_at",
+      )
+      .all(guildId, until) as unknown as Reminder[];
+  }
+
+  reminder(id: number): Reminder | null {
+    return (this.db.prepare("SELECT * FROM reminders WHERE id = ?").get(id) as unknown as Reminder) ?? null;
+  }
+
+  rescheduleReminder(id: number, dueAt: number): void {
+    this.db.prepare("UPDATE reminders SET due_at = ?, status = 'pending' WHERE id = ?").run(dueAt, id);
+  }
+
+  finishReminder(id: number): void {
+    this.db.prepare("UPDATE reminders SET status = 'done' WHERE id = ?").run(id);
+  }
+
+  // ---------- living lists ----------
+
+  listMessage(guildId: string, collection: string): { channel_id: string; message_id: string } | null {
+    return (
+      (this.db
+        .prepare("SELECT channel_id, message_id FROM lists WHERE guild_id = ? AND collection = ?")
+        .get(guildId, collection) as any) ?? null
+    );
+  }
+
+  setListMessage(guildId: string, collection: string, channelId: string, messageId: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO lists (guild_id, collection, channel_id, message_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT(guild_id, collection) DO UPDATE SET channel_id = excluded.channel_id, message_id = excluded.message_id`,
+      )
+      .run(guildId, collection, channelId, messageId);
+  }
+
+  // ---------- usage + state ----------
+
+  usage(day: string, model: string): number {
+    const row = this.db.prepare("SELECT count FROM usage WHERE day = ? AND model = ?").get(day, model) as
+      | { count: number }
+      | undefined;
+    return row?.count ?? 0;
+  }
+
+  addUsage(day: string, model: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO usage (day, model, count) VALUES (?, ?, 1)
+         ON CONFLICT(day, model) DO UPDATE SET count = count + 1`,
+      )
+      .run(day, model);
+  }
+
+  getState(key: string): string | null {
+    const row = this.db.prepare("SELECT value FROM state WHERE key = ?").get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setState(key: string, value: string): void {
+    this.db
+      .prepare("INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, value);
+  }
+
+  // ---------- search ----------
+
+  /** Rebuild one message's search text from its content, filing and link summaries. */
+  reindex(messageId: string): void {
+    this.db.prepare("DELETE FROM search WHERE message_id = ?").run(messageId);
+    const m = this.message(messageId);
+    if (!m) return;
+    const e = this.entry(messageId);
+    const links = this.linksFor(messageId);
+    const media = this.mediaFor(messageId);
+    const body = [
+      m.content,
+      media ?? "",
+      e ? `${e.title} ${e.summary} ${e.tags.join(" ")} ${e.collection} ${e.group_key ?? ""}` : "",
+      ...links.map((l) => `${l.title ?? ""} ${l.summary ?? ""}`),
+    ]
+      .join("\n")
+      .trim();
+    if (body) {
+      this.db.prepare("INSERT INTO search (message_id, channel_id, body) VALUES (?, ?, ?)").run(messageId, m.channel_id, body);
+    }
+  }
+
+  /** Full-text search limited to the given channels. `query` is an FTS5 expression. */
+  search(query: string, channelIds: string[], limit = 25): SearchHit[] {
+    if (!query || channelIds.length === 0) return [];
+    const marks = channelIds.map(() => "?").join(",");
+    try {
+      return this.db
+        .prepare(
+          `SELECT m.id AS message_id, m.channel_id, m.author_name, m.content, m.created_at,
+                  e.title, e.summary, e.collection
+           FROM search s
+           JOIN messages m ON m.id = s.message_id
+           LEFT JOIN entries e ON e.message_id = m.id
+           WHERE search MATCH ? AND s.channel_id IN (${marks})
+           ORDER BY bm25(search) LIMIT ?`,
+        )
+        .all(query, ...channelIds, limit) as unknown as SearchHit[];
+    } catch {
+      return []; // malformed query: treat as no results
+    }
+  }
+
+  // ---------- photos ----------
+
+  setMedia(messageId: string, description: string): void {
+    this.db
+      .prepare("INSERT INTO media (message_id, description) VALUES (?, ?) ON CONFLICT(message_id) DO UPDATE SET description = excluded.description")
+      .run(messageId, description);
+    this.reindex(messageId);
+  }
+
+  mediaFor(messageId: string): string | null {
+    const row = this.db.prepare("SELECT description FROM media WHERE message_id = ?").get(messageId) as { description: string } | undefined;
+    return row?.description ?? null;
+  }
+
+  // ---------- tracked numbers (skin score, sleep hours…) ----------
+
+  saveMetrics(row: StoredMessage, metrics: { name: string; value: number; unit: string }[]): void {
+    this.db.prepare("DELETE FROM metrics WHERE message_id = ?").run(row.id);
+    const insert = this.db.prepare(
+      `INSERT INTO metrics (message_id, guild_id, channel_id, author_name, name, value, unit, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    );
+    for (const m of metrics) insert.run(row.id, row.guild_id, row.channel_id, row.author_name, m.name, m.value, m.unit, row.created_at);
+  }
+
+  metricsSince(guildId: string, since: number, channelIds: Set<string>): MetricPoint[] {
+    return (
+      this.db
+        .prepare("SELECT channel_id, author_name, name, value, unit, at FROM metrics WHERE guild_id = ? AND at >= ? ORDER BY at")
+        .all(guildId, since) as unknown as (MetricPoint & { channel_id: string })[]
+    ).filter((p) => channelIds.has(p.channel_id));
+  }
+
+  // ---------- Google Calendar links ----------
+
+  setCalendar(guildId: string, userId: string, userName: string, calendarId: string | null): void {
+    if (calendarId === null) {
+      this.db.prepare("DELETE FROM calendars WHERE guild_id = ? AND user_id = ?").run(guildId, userId);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO calendars (guild_id, user_id, user_name, calendar_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT(guild_id, user_id) DO UPDATE SET user_name = excluded.user_name, calendar_id = excluded.calendar_id`,
+      )
+      .run(guildId, userId, userName, calendarId);
+  }
+
+  calendarFor(guildId: string, userId: string): string | null {
+    const row = this.db.prepare("SELECT calendar_id FROM calendars WHERE guild_id = ? AND user_id = ?").get(guildId, userId) as
+      | { calendar_id: string }
+      | undefined;
+    return row?.calendar_id ?? null;
+  }
+
+  calendars(guildId: string): { user_id: string; user_name: string; calendar_id: string }[] {
+    return this.db.prepare("SELECT user_id, user_name, calendar_id FROM calendars WHERE guild_id = ?").all(guildId) as any;
+  }
+
+  stats(guildId: string): { messages: number; entries: number; links: number; reminders: number } {
+    const one = (sql: string) => (this.db.prepare(sql).get(guildId) as { n: number }).n;
+    return {
+      messages: one("SELECT COUNT(*) n FROM messages WHERE guild_id = ?"),
+      entries: one("SELECT COUNT(*) n FROM entries e JOIN messages m ON m.id = e.message_id WHERE m.guild_id = ?"),
+      links: one("SELECT COUNT(*) n FROM links l JOIN messages m ON m.id = l.message_id WHERE m.guild_id = ? AND l.status = 'done'"),
+      reminders: one("SELECT COUNT(*) n FROM reminders WHERE guild_id = ? AND status = 'pending'"),
+    };
+  }
+}

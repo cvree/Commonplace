@@ -1,0 +1,175 @@
+# Setting up Commonplace
+
+About 30 minutes for the basics. Costs $0 (your Google AI Pro plan covers the AI).
+
+Basics:
+1. Make the bot in Discord (5 min)
+2. Get a Gemini key and switch on your AI Pro credits (5 min)
+3. Put it on a free Google Cloud server (15 min)
+4. Set up your iPhone so sharing a reel takes two taps (5 min)
+
+Extras, whenever you want them:
+5. Google Calendar (10 min)
+6. Use Commonplace from the Gemini app or Claude (10 min)
+
+---
+
+## 1. Make the bot in Discord
+
+1. Go to <https://discord.com/developers/applications> → **New Application** → name it (e.g. "Commonplace").
+2. Left menu → **Bot**:
+   - Click **Reset Token**, copy it, and keep it somewhere safe. This is your `DISCORD_TOKEN`. Anyone with it controls the bot.
+   - Scroll to **Privileged Gateway Intents** and turn on **Server Members Intent** and **Message Content Intent**. Save.
+3. Left menu → **OAuth2** → copy the **Client ID**.
+4. Open this link with your Client ID pasted in, pick your server, and approve:
+
+   ```
+   https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applications.commands&permissions=2252074691718224
+   ```
+   That permission number lets the bot read, reply, react, pin its lists, and add channels when you run `/setup`. It can't ban, kick, or change roles.
+
+## 2. Get a Gemini key and switch on your AI Pro credits
+
+Your Gemini subscription (Google AI Pro) comes with **$10 a month of Gemini API credit**. The bot runs on that.
+
+1. Go to <https://aistudio.google.com/apikey> and sign in with the Google account that has your Gemini plan.
+2. **Create API key** → copy it. This is your `GEMINI_API_KEY`.
+3. Turn on your monthly credit: go to <https://developers.google.com/profile> → **Benefits** → find the monthly **GenAI and Cloud credits** → **Activate**, and pick a billing account (a card is required).
+4. Back in AI Studio, set up billing on the key's project. Google asks for a **$5 prepaid balance** before credits kick in. That $5 stays in your account and gets used up, not charged on top.
+5. In AI Studio, open **Usage & limits** to see your daily limits, then copy them into `.env` (`GEMINI_FAST_PER_DAY` and the other limit lines).
+
+Why bother with steps 3–4? Two reasons:
+- **Privacy:** on the free tier, Google may use what you send to improve its products, and people may read it. On paid use (credits count), it doesn't.
+- **Room:** paid limits are far higher than the free ones, so filing your whole history takes hours, not weeks.
+
+Not ready for billing? Skip steps 3–4. The bot works on the free tier. Just keep private channels **save-only** (see "Privacy" below).
+
+> Student plan? Check the Benefits page. If you don't see the monthly credit, your plan may not include it. Use the free tier for now.
+
+## 3. Put it on a free Google Cloud server
+
+Google gives everyone one small server for free, forever. You do need a card on file; you won't be charged if you stick to these settings.
+
+1. Go to <https://console.cloud.google.com>, create a project, and turn on billing (needs a card).
+2. Search **Compute Engine** → **VM instances** → **Create instance**:
+   - **Region:** `us-west1`, `us-central1`, or `us-east1` (only these are free)
+   - **Machine type:** `e2-micro`
+   - **Boot disk:** Debian 12, **Standard persistent disk**, 30 GB
+   - Click **Create**.
+3. When it's running, click **SSH**. A terminal opens in your browser. Paste these, one at a time:
+
+   ```bash
+   sudo apt-get update && sudo apt-get install -y git
+   ```
+   ```bash
+   git clone https://github.com/cvree/commonplace.git && cd commonplace
+   ```
+   ```bash
+   bash deploy/install.sh
+   ```
+4. Add your keys:
+   ```bash
+   nano .env
+   ```
+   Paste `DISCORD_TOKEN` and `GEMINI_API_KEY`, and set `TIMEZONE` (e.g. `America/Los_Angeles`). Save with **Ctrl+O**, **Enter**, then exit with **Ctrl+X**.
+5. Start it:
+   ```bash
+   sudo systemctl start commonplace
+   ```
+   ```bash
+   journalctl -u commonplace -f
+   ```
+   You should see "Logged in as…" and then it saving your server's history. Press **Ctrl+C** to stop watching. The bot keeps running.
+
+**To update later:** SSH in, `cd commonplace`, then `bash deploy/update.sh`.
+
+## 4. iPhone: two-tap saving from Instagram, YouTube, TikTok, Safari
+
+1. In Instagram (or any app), tap **Share** on a reel → scroll the app row → **More** → turn on **Discord** and drag it near the front.
+2. Next time: **Share → Discord → pick #inbox (or #videos) → Send.**
+3. A minute later, the bot replies with the gist and files it.
+
+Tip: in Discord, long-press **#inbox** and favorite it, so it's always first in the share list.
+
+---
+
+## 5. Google Calendar (optional)
+
+The bot uses a "robot" Google account to read your calendar and add events. You share your calendar with it, the same way you'd share with a friend.
+
+1. In <https://console.cloud.google.com> (same project as the server): search **Google Calendar API** → **Enable**.
+2. Search **Service accounts** → **Create service account** → name it `commonplace` → **Done**.
+3. Click it → **Keys** → **Add key** → **JSON**. A file downloads.
+4. Copy the robot's email address (it ends in `iam.gserviceaccount.com`).
+5. Put the key file on the server: in the SSH window, click the gear (⚙) → **Upload file**, then:
+   ```bash
+   mv ~/*.json ~/commonplace/google-key.json && chmod 600 ~/commonplace/google-key.json
+   ```
+6. `nano ~/commonplace/.env` → set `GOOGLE_SERVICE_ACCOUNT_FILE=/home/YOUR_NAME/commonplace/google-key.json` → `sudo systemctl restart commonplace`.
+7. **Each person**, in Google Calendar on a computer: ⚙ Settings → your calendar → **Share with specific people** → add the robot email → **Make changes to events**.
+8. In Discord: `/calendar connect calendar_id:you@gmail.com`.
+
+Then: say "dentist Thursday 3pm" and the bot offers a **📅 Add to Google Calendar** button. Your week shows up in the Sunday review and in answers only you can see (DMs).
+
+## 6. Use Commonplace from the Gemini app or Claude (optional)
+
+Ask the Gemini app "what skincare stuff did I save this month?", or say "save this conversation to my Discord", and it happens.
+
+1. In Google Cloud: **VM instances** → your VM → **Edit** → tick **Allow HTTP traffic** and **Allow HTTPS traffic** → **Save**.
+2. Get your Discord user ID: Discord **Settings → Advanced → Developer Mode** on, then right-click your name → **Copy User ID**.
+3. In the SSH window:
+   ```bash
+   cd ~/commonplace && bash deploy/enable-connector.sh YOUR_DISCORD_USER_ID
+   ```
+4. It prints an address like `https://34-12-56-78.sslip.io/mcp/…`. **Keep it private.** Anyone with it can read what you can.
+5. **Gemini:** on a computer, go to gemini.google.com → **Settings → Connected apps** → add a custom app → paste the address. It then works in the iPhone app too. Type **@Commonplace** in a chat to use it.
+6. **Claude (optional):** claude.ai → **Settings → Connectors → Add custom connector** → paste the same address.
+
+What it can do: search your saved stuff, list recent saves, show what's coming up, save a summary of the chat to Discord, set a reminder. It sees what you can see in Discord, **except save-only channels**.
+
+## First run in Discord
+
+1. Type `/setup`. The bot shows the layout it would build. It reuses channels you already have and only adds what's missing. Tap **Build it**.
+2. Post anything, anywhere. Watch for the reaction (🎬 💬 🎁 🧴 ⏰ …). That means it's filed.
+3. Ask in **#ask**, @mention the bot, or DM it: "what gift ideas do I have for mom?"
+
+### Everyday controls (no commands needed)
+| You want to… | Do this |
+|---|---|
+| Fix where something got filed | Reply to the bot's card: "no, this is for Alex" |
+| Undo a filing | React ❌ to the card or your message |
+| Get reminded | Just say it: "remind me to call grandma Sunday 5pm" |
+| Snooze a reminder | Tap **+1 hour** or **Tomorrow** on it |
+| Find something | Ask in #ask or DM the bot. Answers link to the original message. |
+
+### Optional commands
+`/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
+
+### Things it picks up on its own
+- **Photos:** a skin selfie, a screenshot of a quote, a product label. The bot looks at it and files it by what's in it.
+- **Numbers:** "skin 6/10", "slept 7h", "mood 4/5", "2L water" get a 📈 and show up in `/chart` and the Sunday review.
+
+## Privacy
+
+Each channel has a mode:
+
+| Mode | Saved? | Searchable? | Sent to the AI? |
+|---|---|---|---|
+| 🧠 **full** (default) | yes | yes | yes |
+| 🔐 **save-only** | yes | yes, by keyword | **never** |
+| 🚫 **off** | no (and anything saved earlier is deleted) | no | no |
+
+- Channels with names like *journal*, *diary*, *private*, *vent* start as **save-only**. Change any channel with `/mode`.
+- `/setup` gives each person a private 🔒 journal only they (and the bot) can see.
+- **Answers never show something to someone who can't already see it.** If a match is in a channel the other person can't open, the bot DMs it to you instead of posting it.
+
+## If something's off
+
+| Problem | Fix |
+|---|---|
+| Bot is online but ignores messages | Turn on **Message Content Intent** (step 1.2), then `sudo systemctl restart commonplace` |
+| "Used up today's AI budget" | Normal on heavy days on the free tier. Everything is saved and gets filed after midnight Pacific. Turning on your AI Pro credits (step 2) mostly ends this. |
+| Gemini says it can't reach the connector | Check step 6.1 (HTTP/HTTPS boxes), then `sudo systemctl status caddy` |
+| Calendar says it can't see your calendar | Share it with the robot email (step 5.7) with "Make changes to events" |
+| Reels only get a short summary | Instagram often blocks servers. Optional: export Instagram cookies from a logged-in browser to a `cookies.txt` file on the server and set `YT_DLP_COOKIES=/home/you/commonplace/cookies.txt`. Use a cookies file only from your own account, and know Instagram may flag automated access. |
+| Lists don't pin | Give the bot's role **Pin Messages** in Server Settings → Roles |
