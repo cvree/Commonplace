@@ -25,12 +25,16 @@ import { CHANNEL_MODES, type ChannelMode, type StoredMessage, type Store } from 
 import { collection, collectionForChannel, defaultModeFor, emojiFor, isInboxLike } from "./collections.js";
 import { triage, planFor, type TriageInput, type TriageItem } from "./triage.js";
 import { extractUrls, platformOf, renderSummary, summarizeLink, worthSummarizing } from "./links.js";
-import { answerQuestion, jumpLink, splitByAudience } from "./answer.js";
+import { answerQuestion, jumpLink, searchQuery, splitByAudience } from "./answer.js";
 import { renderList } from "./lists.js";
 import { weeklyReview } from "./review.js";
 import { buildLayout, planLayout, renderPlan } from "./setup.js";
 import { commandData } from "./commands.js";
 import { discordTime, localClock, nextRepeat, type Repeat } from "./time.js";
+import { describeImages, imageAttachments } from "./media.js";
+import { chartPng, toSeries } from "./charts.js";
+import { eventLines, type GoogleCalendar } from "./calendar.js";
+import type { ConnectorBackend } from "./connector.js";
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
 const DAY = 86_400_000;
@@ -47,7 +51,7 @@ function isStorable(ch: GuildBasedChannel): boolean {
   ].includes(ch.type);
 }
 
-export class Commonplace {
+export class Commonplace implements ConnectorBackend {
   readonly client: Client;
   private queue: string[] = [];
   private queueTimer: NodeJS.Timeout | null = null;
@@ -61,6 +65,7 @@ export class Commonplace {
     private config: Config,
     private store: Store,
     private brain: Brain,
+    private calendar: GoogleCalendar | null = null,
   ) {
     this.client = new Client({
       intents: [
@@ -275,6 +280,7 @@ export class Commonplace {
     const rows = ids.map((id) => this.store.message(id)).filter((m): m is StoredMessage => m !== null);
     if (rows.length === 0) return;
     try {
+      await this.describePhotos(rows, false);
       const items = await triage(this.brain, rows.map((r) => this.toTriageInput(r)), this.config.timezone);
       for (const item of items) {
         const row = rows.find((r) => r.id === item.id);
@@ -288,8 +294,19 @@ export class Commonplace {
     }
   }
 
+  /** Let the AI look at photos first, so a skin pic or a screenshot of a quote gets sorted by what's in it. */
+  private async describePhotos(rows: StoredMessage[], background: boolean): Promise<void> {
+    for (const r of rows) {
+      const images = imageAttachments(r.attachments);
+      if (images.length === 0 || this.store.mediaFor(r.id)) continue;
+      const description = await describeImages(this.brain, images, r.content, background);
+      if (description) this.store.setMedia(r.id, description);
+    }
+  }
+
   private toTriageInput(r: StoredMessage, correction?: string): TriageInput {
     const parent = r.reply_to ? this.store.message(r.reply_to) : null;
+    const photo = this.store.mediaFor(r.id);
     const attachments = (JSON.parse(r.attachments) as { name: string }[]).map((a) => a.name);
     const botId = this.client.user?.id;
     const content = botId ? r.content.replaceAll(`<@${botId}>`, "@Commonplace").replaceAll(`<@!${botId}>`, "@Commonplace") : r.content;
@@ -297,7 +314,9 @@ export class Commonplace {
       id: r.id,
       channel: this.channelName(r.channel_id),
       author: r.author_name,
-      content: correction ? `${content}\n\n[Correction from the user: ${correction}. Re-sort accordingly.]` : content,
+      content:
+        (photo ? `${content}\n[Photo shows: ${photo}]` : content) +
+        (correction ? `\n\n[Correction from the user: ${correction}. Re-sort accordingly.]` : ""),
       attachments,
       replyingTo: parent?.content,
     };
@@ -332,6 +351,7 @@ export class Commonplace {
       created_at: row.created_at,
     });
     this.store.markFiled(row.id, 1);
+    if (item.metrics.length) this.store.saveMetrics(row, item.metrics);
     for (const url of urls) this.store.addLink(row.id, url, platformOf(url));
 
     if (plan.reminder) {
@@ -354,9 +374,15 @@ export class Commonplace {
     const msg = await this.fetchMessage(row.channel_id, row.id);
     if (!msg) return;
     if (plan.react) await msg.react(entry.collection === "videos" && !plan.reminder ? "🎬" : plan.react).catch(() => {});
-    if (plan.reminder) {
-      const again = plan.reminder.repeat ? `, then ${plan.reminder.repeat}` : "";
-      await msg.reply({ content: `⏰ Got it — ${discordTime(plan.reminder.at)}${again}.`, allowedMentions: { repliedUser: false } });
+    const calendarId = plan.event && this.calendar ? this.store.calendarFor(row.guild_id, row.author_id) : null;
+    if (plan.event && calendarId) this.store.setState(`event:${row.id}`, JSON.stringify(plan.event));
+    if (plan.reminder || calendarId) {
+      const again = plan.reminder?.repeat ? `, then ${plan.reminder.repeat}` : "";
+      const content = plan.reminder ? `⏰ Got it — ${discordTime(plan.reminder.at)}${again}.` : `📅 ${plan.event!.title}, ${discordTime(plan.event!.start)}.`;
+      const components = calendarId
+        ? [new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`cal:add:${row.id}`).setLabel("Add to Google Calendar").setEmoji("📅").setStyle(ButtonStyle.Primary))]
+        : [];
+      await msg.reply({ content, components, allowedMentions: { repliedUser: false } });
     }
     await this.copyToHome(row, entry.collection);
     if (urls.length) void this.runLinkWorker();
@@ -424,6 +450,8 @@ export class Commonplace {
         hiddenChannels: [...hidden],
         channelNames: names,
         reminders: this.store.upcomingReminders(guild.id, Date.now() + 14 * DAY).filter((r) => shareable.has(r.channel_id)),
+        // Your calendar only shows up in answers only you can see (DMs) or when you're alone in the channel.
+        calendar: audience === null || this.humansWhoCanSee(guild, m.channelId) <= 1 ? await this.calendarText(guild.id, [asker.id], 14) : "",
         timeZone: this.config.timezone,
       });
       await m.reply({ content: result.text, allowedMentions: { repliedUser: false, parse: [] } });
@@ -536,6 +564,7 @@ export class Commonplace {
       while (this.brain.remaining("fast") > this.config.dailyReserve) {
         const rows = this.store.unfiled(25);
         if (rows.length === 0) break;
+        await this.describePhotos(rows, true);
         const items = await triage(this.brain, rows.map((r) => this.toTriageInput(r)), this.config.timezone, true);
         const seen = new Set(items.map((i) => i.id));
         for (const item of items) await this.apply(rows.find((r) => r.id === item.id)!, item, false);
@@ -628,8 +657,10 @@ export class Commonplace {
     const allowed = this.audienceCanView(guild, target);
     const full = new Set([...allowed].filter((id) => this.store.channelMode(id) === "full"));
     const upcoming = this.store.upcomingReminders(guild.id, Date.now() + 7 * DAY).filter((r) => allowed.has(r.channel_id));
-    const text = await weeklyReview(this.brain, this.store, guild.id, full, upcoming, this.config.timezone);
-    await ch.send({ content: text, allowedMentions: { parse: [] } });
+    const calendar = await this.calendarText(guild.id, this.store.calendars(guild.id).map((c) => c.user_id), 7);
+    const text = await weeklyReview(this.brain, this.store, guild.id, full, upcoming, this.config.timezone, calendar);
+    const chart = this.chartFile(guild.id, full, 30);
+    await ch.send({ content: text, files: chart ? [chart] : [], allowedMentions: { parse: [] } });
   }
 
   // ───────────────────────── slash commands + buttons ─────────────────────────
@@ -647,6 +678,20 @@ export class Commonplace {
           const when = action === "hour" ? Date.now() + 3_600_000 : Date.now() + DAY;
           this.store.rescheduleReminder(r.id, when);
           await i.update({ content: `😴 Snoozed: ${r.text} — back ${discordTime(when, "R")}`, components: [] });
+        }
+      } else if (kind === "cal") {
+        const row = this.store.message(arg!);
+        const raw = this.store.getState(`event:${arg}`);
+        if (!row || !raw || !this.calendar) return void i.reply({ content: "That event is gone.", ephemeral: true });
+        if (i.user.id !== row.author_id) return void i.reply({ content: "Only the person who posted it can add it to their calendar.", ephemeral: true });
+        const calendarId = this.store.calendarFor(row.guild_id, row.author_id);
+        if (!calendarId) return void i.reply({ content: "Connect your calendar first with `/calendar connect`.", ephemeral: true });
+        const ev = JSON.parse(raw) as { start: number; end: number; title: string };
+        try {
+          const link = await this.calendar.addEvent(calendarId, { ...ev, summary: ev.title, description: `From Discord: ${jumpLink(row.guild_id, row.channel_id, row.id)}` });
+          await i.update({ content: `${i.message.content}\n📅 Added — [open in Calendar](<${link}>)`, components: [] });
+        } catch (err) {
+          await i.reply({ content: (err as Error).message, ephemeral: true });
         }
       } else if (kind === "setup") {
         if (!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
@@ -727,6 +772,41 @@ export class Commonplace {
         });
         return;
       }
+      case "calendar": {
+        const sub = i.options.getSubcommand();
+        if (!this.calendar) {
+          return void i.reply({ content: "Google Calendar isn't set up on the server yet. See docs/SETUP.md, step 5.", ephemeral: true });
+        }
+        if (sub === "connect") {
+          const id = i.options.getString("calendar_id", true).trim();
+          await i.deferReply({ ephemeral: true });
+          try {
+            await this.calendar.events(id, Date.now(), Date.now() + DAY); // proves we can see it
+            const member = await guild.members.fetch(i.user.id);
+            this.store.setCalendar(guild.id, i.user.id, member.displayName, id);
+            await i.editReply("📅 Connected. I'll offer to add events you mention, and your week shows up in the Sunday review.");
+          } catch (err) {
+            await i.editReply(`${(err as Error).message}\nIn Google Calendar: Settings → your calendar → Share with specific people → add **${this.calendar.robotEmail}** with "Make changes to events".`);
+          }
+        } else if (sub === "disconnect") {
+          this.store.setCalendar(guild.id, i.user.id, "", null);
+          await i.reply({ content: "Disconnected. I won't read or add to your calendar.", ephemeral: true });
+        } else {
+          await i.deferReply({ ephemeral: true });
+          const text = await this.calendarText(guild.id, [i.user.id], 7);
+          await i.editReply(text || "Nothing on your calendar this week (or it isn't connected).");
+        }
+        return;
+      }
+      case "chart": {
+        const days = i.options.getInteger("days") ?? 30;
+        const member = await guild.members.fetch(i.user.id);
+        const audience = this.audienceCanView(guild, i.channelId);
+        const visible = new Set([...this.viewableBy(guild, member)].filter((id) => audience.has(id) && this.store.channelMode(id) === "full"));
+        const file = this.chartFile(guild.id, visible, days);
+        await i.reply(file ? { files: [file] } : { content: "Not enough numbers yet. Post things like \"skin 6/10\" or \"slept 7h\" and I'll chart them.", ephemeral: true });
+        return;
+      }
       case "export": {
         const member = await guild.members.fetch(i.user.id);
         const visible = this.viewableBy(guild, member);
@@ -745,6 +825,112 @@ export class Commonplace {
         return;
       }
     }
+  }
+
+  // ───────────────────────── calendar + charts ─────────────────────────
+
+  private humansWhoCanSee(guild: Guild, channelId: string): number {
+    const ch = guild.channels.cache.get(channelId);
+    return this.humans(guild).filter((mem) => ch?.permissionsFor(mem)?.has(PermissionFlagsBits.ViewChannel)).length;
+  }
+
+  /** Upcoming events from these people's connected calendars, as short lines. Empty if none. */
+  private async calendarText(guildId: string, userIds: string[], days: number): Promise<string> {
+    if (!this.calendar) return "";
+    const conns = this.store.calendars(guildId).filter((c) => userIds.includes(c.user_id));
+    const all = [];
+    for (const c of conns) {
+      try {
+        const evs = await this.calendar.events(c.calendar_id, Date.now(), Date.now() + days * DAY);
+        all.push(...evs.map((e) => ({ ...e, who: conns.length > 1 ? c.user_name : undefined })));
+      } catch (err) {
+        log(`calendar read failed for ${c.user_name}:`, (err as Error).message);
+      }
+    }
+    return eventLines(all.sort((a, b) => a.start - b.start).slice(0, 30), this.config.timezone);
+  }
+
+  /** A chart of tracked numbers from these channels, or null if there's not enough to draw. */
+  private chartFile(guildId: string, channels: Set<string>, days: number): AttachmentBuilder | null {
+    const series = toSeries(this.store.metricsSince(guildId, Date.now() - days * DAY, channels));
+    if (series.length === 0) return null;
+    const png = chartPng(series, `Last ${days} days`, this.config.timezone);
+    return new AttachmentBuilder(png, { name: "trends.png" });
+  }
+
+  // ───────────────────────── connector (Gemini app / Claude) ─────────────────────────
+
+  private ownerContext(ownerId: string) {
+    const guild = this.client.guilds.cache.find((g) => g.members.cache.has(ownerId));
+    const member = guild?.members.cache.get(ownerId);
+    if (!guild || !member) throw new Error("The connector owner isn't in any server with the bot.");
+    // Save-only channels stay off-limits: the connector hands text to an AI app.
+    const channels = [...this.viewableBy(guild, member)].filter((id) => this.store.channelMode(id) === "full");
+    return { guild, member, channels };
+  }
+
+  async connectorSearch(ownerId: string, query: string): Promise<string> {
+    const { guild, channels } = this.ownerContext(ownerId);
+    const hits = this.store.search(searchQuery(query) || query, channels, 15);
+    if (!hits.length) return "Nothing saved matches that.";
+    const names = new Map(this.store.channels(guild.id).map((c) => [c.id, c.name]));
+    return hits
+      .map((h) => {
+        const date = new Date(h.created_at).toISOString().slice(0, 10);
+        const filed = h.title ? ` [${h.collection}: ${h.title}${h.summary ? ` — ${h.summary}` : ""}]` : "";
+        return `- ${date} #${names.get(h.channel_id)} ${h.author_name}: ${h.content.slice(0, 400)}${filed}\n  ${jumpLink(guild.id, h.channel_id, h.message_id)}`;
+      })
+      .join("\n");
+  }
+
+  async connectorRecent(ownerId: string, collectionKey: string | null, days: number): Promise<string> {
+    const { guild, channels } = this.ownerContext(ownerId);
+    const allowed = new Set(channels);
+    const entries = this.store.entriesSince(guild.id, Date.now() - days * DAY).filter((e) => allowed.has(e.channel_id) && (!collectionKey || e.collection === collectionKey));
+    if (!entries.length) return "Nothing saved in that window.";
+    return entries
+      .slice(-60)
+      .map((e) => `- [${e.collection}] ${e.title}${e.group_key ? ` (for ${e.group_key})` : ""}${e.summary ? ` — ${e.summary}` : ""} — ${jumpLink(guild.id, e.channel_id, e.message_id)}`)
+      .join("\n");
+  }
+
+  async connectorReminders(ownerId: string): Promise<string> {
+    const { guild, channels } = this.ownerContext(ownerId);
+    const allowed = new Set(channels);
+    const rs = this.store.upcomingReminders(guild.id, Date.now() + 30 * DAY).filter((r) => allowed.has(r.channel_id));
+    const cal = await this.calendarText(guild.id, [ownerId], 14);
+    const lines = rs.map((r) => `- ${new Date(r.due_at).toISOString()} ${r.text}${r.repeat ? ` (${r.repeat})` : ""}`).join("\n");
+    return `Reminders:\n${lines || "(none)"}\n\nCalendar, next 2 weeks:\n${cal || "(not connected)"}`;
+  }
+
+  async connectorSave(ownerId: string, title: string, content: string, channelName: string | null): Promise<string> {
+    const { guild, channels } = this.ownerContext(ownerId);
+    const pick = (name: string) => this.store.channels(guild.id).find((c) => c.name === name.replace(/^#/, "") && channels.includes(c.id));
+    const target = (channelName && pick(channelName)) || pick("inbox") || pick("general");
+    const ch = target ? this.client.channels.cache.get(target.id) : null;
+    if (!target || !ch?.isSendable()) return "I couldn't find a channel to post in. Try naming one, like inbox.";
+    const body = `📝 **${title}**\n${content}`.slice(0, 1990);
+    const sent = await ch.send({ content: `${body}\n_— saved from your AI chat_`, allowedMentions: { parse: [] } });
+    // The bot ignores its own messages, so file this one directly, credited to the owner.
+    const member = guild.members.cache.get(ownerId)!;
+    this.store.saveMessage({
+      id: sent.id, guild_id: guild.id, channel_id: ch.id, author_id: ownerId, author_name: member.displayName,
+      content: `${title}\n${content}`, attachments: "[]", created_at: sent.createdTimestamp, reply_to: null,
+    });
+    this.enqueue(sent.id);
+    return `Saved to #${target.name}: ${sent.url}`;
+  }
+
+  async connectorRemind(ownerId: string, text: string, whenIso: string, repeat: string | null): Promise<string> {
+    const { guild } = this.ownerContext(ownerId);
+    const at = Date.parse(whenIso);
+    if (Number.isNaN(at) || at < Date.now() - 60_000) return "That time is in the past or unreadable. Use ISO 8601 with a time zone offset.";
+    const rem = this.store.channels(guild.id).find((c) => c.name === "reminders");
+    const channelId = rem?.id ?? this.store.channels(guild.id).find((c) => c.name === "inbox")?.id ?? guild.systemChannelId;
+    if (!channelId) return "No channel to remind you in.";
+    const ok = ["daily", "weekdays", "weekly", "monthly"].includes(repeat ?? "") ? repeat : null;
+    this.store.addReminder({ guild_id: guild.id, user_id: ownerId, channel_id: channelId, text, due_at: at, repeat: ok, source_message_id: null });
+    return `Reminder set for ${new Date(at).toISOString()}${ok ? `, repeating ${ok}` : ""}.`;
   }
 
   // ───────────────────────── small helpers ─────────────────────────

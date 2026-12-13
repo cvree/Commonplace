@@ -35,6 +35,10 @@ export interface Config {
   reviewHour: number;
   ytDlpPath: string | null;
   ytDlpCookies: string | null;
+  /** Google service account key file, for Google Calendar. */
+  googleServiceAccountFile: string | null;
+  /** Connector for the Gemini app / Claude (off unless a secret is set). */
+  connector: { port: number; secret: string; ownerId: string } | null;
 }
 
 export function loadConfig(): Config {
@@ -58,5 +62,13 @@ export function loadConfig(): Config {
     reviewHour: num("REVIEW_HOUR", 18),
     ytDlpPath: process.env.YT_DLP_PATH || null,
     ytDlpCookies: process.env.YT_DLP_COOKIES || null,
+    googleServiceAccountFile: process.env.GOOGLE_SERVICE_ACCOUNT_FILE || null,
+    connector: process.env.CONNECTOR_SECRET
+      ? {
+          port: num("CONNECTOR_PORT", 8787),
+          secret: env("CONNECTOR_SECRET"),
+          ownerId: env("CONNECTOR_OWNER_DISCORD_ID"),
+        }
+      : null,
   };
 }

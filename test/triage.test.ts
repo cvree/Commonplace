@@ -5,7 +5,7 @@ import { FakeBrain } from "./helpers.js";
 
 const base: TriageItem = {
   id: "1", kind: "note", collection: "quotes", title: "A good line", summary: "", tags: [], group: "",
-  for_bot: false, remind_at: "", repeat: "", reminder_text: "",
+  for_bot: false, remind_at: "", repeat: "", reminder_text: "", event_at: "", event_minutes: 60, metrics: [],
 };
 
 test("a quote gets filed with its collection's emoji", () => {

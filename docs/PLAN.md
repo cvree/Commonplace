@@ -77,7 +77,7 @@ Built for a household: you, your partner, and maybe one or two friends. Open sou
 | Interface | **Your existing Discord server** | You already live there. Phone share sheet and notifications come free. |
 | Language | **TypeScript** (discord.js + Claude Agent SDK TS) | Best Discord library. The SDK is first-class in TS. Same language as the official plugin. |
 | Storage | **SQLite** (+ FTS5; `sqlite-vec` later if needed) | One file, zero ops, easy backup. Plenty for 4 users. |
-| AI (always-on bot) | **Gemini free API**, behind a swappable "brain" interface. A quick model for nearly everything, a smarter one for the weekly review. | Free, and allowed. Anthropic's rules don't let a bot that serves other people (your partner, friends) run on a Claude Pro login. |
+| AI (always-on bot) | **Gemini API on your Google AI Pro credits** (free tier works too), behind a swappable "brain" interface. A quick model for nearly everything, a smarter one for the weekly review. | Free, and allowed. Anthropic's rules don't let a bot that serves other people (your partner, friends) run on a Claude Pro login. |
 | AI (your own deep thinking) | **Claude Pro, from the Claude app**, connected to Commonplace through a custom connector (Phase 4) | That's ordinary use of your own subscription. Good for private reflection, too, since save-only channels never go to Gemini. |
 | Hosting | **Google Cloud's free e2-micro server** | $0, always on. Gemini watches YouTube links itself, so YouTube's block on cloud servers doesn't matter. |
 | Public URL for MCP | **Cloudflare Tunnel** | Free HTTPS with no port forwarding. Claude.ai connectors require public HTTPS. |
@@ -171,7 +171,7 @@ It's a real taste of "post → AI files and replies". Limits: it runs only while
 | Question | Answer |
 |---|---|
 | Where it runs | Free cloud: Google Cloud e2-micro (see [SETUP.md](SETUP.md)) |
-| AI | Gemini free API for the bot. Claude Pro used by you, through the Claude app. ChatGPT (CSU Edu plan): connectors that write need your school's admin to turn on developer mode, so the fallback is share or paste into #inbox. |
+| AI | **Gemini, all in.** The bot runs on the Gemini API, paid for by the $10/month credit in your Google AI Pro plan (free tier as a backup). You also use the **Gemini app** directly through the connector. Claude works through the same connector. ChatGPT (CSU Edu plan): connectors that write need a school admin, so the fallback is share or paste into #inbox. |
 | Privacy | Partner is on board. Every channel can be **full**, **save-only** (never sent to the AI), or **off** (ignored, and anything saved earlier is deleted). Each person gets a private journal. |
 | Phone | iPhone: Share → Discord → #inbox |
 | Personality | Slightly fun and witty. Zero jargon. Cut anything that doesn't help you understand. |
@@ -188,4 +188,9 @@ It's a real taste of "post → AI files and replies". Limits: it runs only while
 - ✅ `/setup` preview-then-build layout; `/mode`, `/modes`, `/status`, `/review`, `/export`
 - ✅ Channel modes: full / save-only / off
 - ✅ Free-tier guard: paces requests, keeps a reserve for live use, falls back from the smart model to the quick one
-- ⏭️ Next: Google Calendar, Claude connector (log chats, ask from the Claude app), skin/health charts from photos and scores, AI "gardener" that suggests server changes, classifier accuracy tests on real messages
+- ✅ Photos: Gemini looks at attachments (skin selfies, screenshots of quotes, product labels) and files them by what's in them
+- ✅ Tracked numbers: "skin 6/10", "slept 7h" → 📈, `/chart`, and a chart in the Sunday review
+- ✅ Google Calendar: events you mention get an "Add to Google Calendar" button; your week appears in the review
+- ✅ Connector: the Gemini app (and Claude) can search your stuff, save a chat summary to Discord, and set reminders
+- ✅ Accuracy kit: `npm run eval` scores the sorter on 40 labeled examples (add your own to make it real)
+- ⏭️ Next: run it live and fix what breaks, measure accuracy on your real messages, an AI "gardener" that suggests server changes, voice notes, Instagram saved-folder sync (opt-in)

@@ -4,7 +4,8 @@ export type Tier = "fast" | "smart";
 
 export type Part =
   | { text: string }
-  | { fileData: { fileUri: string; mimeType?: string } };
+  | { fileData: { fileUri: string; mimeType?: string } }
+  | { inlineData: { mimeType: string; data: string } }; // base64, e.g. a photo
 
 export interface GenerateRequest {
   tier: Tier;

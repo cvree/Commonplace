@@ -30,9 +30,10 @@ export async function weeklyReview(
   aiChannels: Set<string>,
   upcoming: Reminder[],
   timeZone: string,
+  calendar = "",
 ): Promise<string> {
   const { lines, counts } = reviewFacts(store, guildId, aiChannels);
-  if (lines.length === 0 && upcoming.length === 0) {
+  if (lines.length === 0 && upcoming.length === 0 && !calendar) {
     return "🗓️ **Weekly review**\nQuiet week — nothing saved. Your future self is suspiciously well rested.";
   }
   const countLine = Object.entries(counts)
@@ -51,7 +52,7 @@ export async function weeklyReview(
 **⭐ Highlights** (3-6 bullets: the most useful or interesting things saved, by whom)
 **🧴 Body check** (only if skin/health entries exist: trends, what seemed to help or hurt)
 **🧩 Loose ends** (tasks or ideas that need a decision)
-**📅 Coming up** (from the reminders list, use weekday + time)
+**📅 Coming up** (from reminders and calendars, use weekday + time, say whose)
 **👉 One nudge** (one specific, doable suggestion for next week)
 Under 1500 characters. Plain words only.`,
     input: `Now: ${localNow(timeZone)}
@@ -61,7 +62,10 @@ Saved this week:
 ${lines.join("\n") || "(nothing)"}
 
 Upcoming reminders (UTC):
-${next || "(none)"}`,
+${next || "(none)"}
+
+Calendars, next 7 days:
+${calendar || "(none connected)"}`,
   });
   return `${countLine ? `_${countLine}_\n` : ""}${text}`.slice(0, 1990);
 }

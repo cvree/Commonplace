@@ -39,6 +39,9 @@ export interface TriageItem {
   remind_at: string;
   repeat: Repeat | "";
   reminder_text: string;
+  event_at: string;
+  event_minutes: number;
+  metrics: { name: string; value: number; unit: string }[];
 }
 
 const COLLECTION_KEYS = [...COLLECTIONS.map((c) => c.key), "other", "none"];
@@ -62,8 +65,23 @@ export const TRIAGE_SCHEMA = {
           remind_at: { type: "string", description: "ISO 8601 with offset if a reminder/event has a time, else empty" },
           repeat: { type: "string", enum: ["", ...REPEATS] },
           reminder_text: { type: "string", description: "What to say when the reminder fires, else empty" },
+          event_at: { type: "string", description: "For events: ISO 8601 start time with offset, else empty" },
+          event_minutes: { type: "integer", description: "For events: length in minutes (default 60), else 0" },
+          metrics: {
+            type: "array",
+            description: "Numbers worth charting over time, else empty",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string", description: "short lowercase, e.g. skin score, sleep hours, mood, water cups, weight" },
+                value: { type: "number" },
+                unit: { type: "string", description: "e.g. /10, hours, cups, lb — or empty" },
+              },
+              required: ["name", "value", "unit"],
+            },
+          },
         },
-        required: ["id", "kind", "collection", "title", "summary", "tags", "group", "for_bot", "remind_at", "repeat", "reminder_text"],
+        required: ["id", "kind", "collection", "title", "summary", "tags", "group", "for_bot", "remind_at", "repeat", "reminder_text", "event_at", "event_minutes", "metrics"],
       },
     },
   },
@@ -98,7 +116,10 @@ question (asking for info), chat (small talk).
 Rules:
 - The channel name is a strong hint, but the message content wins.
 - For reminders and events: fill remind_at in the user's time zone. Vague times: morning = 09:00,
-  afternoon = 14:00, evening = 18:00, tonight = 20:00, no time given = 09:00. Events get reminded 1 hour before.
+  afternoon = 14:00, evening = 18:00, tonight = 20:00, no time given = 09:00.
+- Events: event_at = when it starts; remind_at = 1 hour before. event_minutes = how long (guess 60).
+- Metrics: pull out numbers someone would want to chart ("skin 6/10", "slept 7h", "mood 4/5", "2L water").
+  Use the same name for the same thing every time. Skin check-ins with a rating → "skin score".
 - Only set for_bot when the message clearly asks the assistant (e.g. "what was that serum I saved?",
   "@bot", "remind me"). People talking to each other are NOT for_bot.
 - Titles: plain words, no emojis, no jargon.
@@ -131,6 +152,12 @@ function normalize(i: TriageItem): TriageItem {
     group: (i.group ?? "").trim(),
     for_bot: Boolean(i.for_bot),
     repeat: REPEATS.includes(i.repeat as Repeat) ? i.repeat : "",
+    event_at: i.event_at ?? "",
+    event_minutes: Number.isFinite(i.event_minutes) && i.event_minutes > 0 ? Math.min(i.event_minutes, 24 * 60) : 60,
+    metrics: (i.metrics ?? [])
+      .filter((m) => m && typeof m.value === "number" && Number.isFinite(m.value) && m.name)
+      .map((m) => ({ name: m.name.toLowerCase().trim().slice(0, 40), value: m.value, unit: (m.unit ?? "").trim().slice(0, 12) }))
+      .slice(0, 6),
   };
 }
 
@@ -140,6 +167,8 @@ export interface Plan {
   react: string | null;
   reminder: { at: number; text: string; repeat: Repeat | null } | null;
   answer: boolean;
+  /** A calendar-worthy event (offered as an "Add to Google Calendar" button). */
+  event: { start: number; end: number; title: string } | null;
 }
 
 export function planFor(item: TriageItem, now = Date.now()): Plan {
@@ -152,6 +181,8 @@ export function planFor(item: TriageItem, now = Date.now()): Plan {
     }
   }
   const answer = item.for_bot && item.kind === "question";
-  const react = reminder ? "⏰" : keep && !answer ? emojiFor(item.collection) : null;
-  return { keep, react, reminder, answer };
+  const start = item.kind === "event" ? parseWhen(item.event_at) : null;
+  const event = start && start > now ? { start, end: start + item.event_minutes * 60_000, title: item.title } : null;
+  const react = reminder ? "⏰" : keep && !answer ? (item.metrics.length ? "📈" : emojiFor(item.collection)) : null;
+  return { keep, react, reminder, answer, event };
 }

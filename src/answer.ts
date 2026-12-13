@@ -59,6 +59,8 @@ export interface AnswerContext {
   hiddenChannels: string[];
   channelNames: Map<string, string>;
   reminders: Reminder[];
+  /** The asker's upcoming Google Calendar events, already formatted, or empty. */
+  calendar?: string;
   timeZone: string;
 }
 
@@ -91,7 +93,7 @@ export async function answerQuestion(brain: Brain, store: Store, ctx: AnswerCont
     .join("\n");
 
   let text: string;
-  if (hits.length === 0 && !reminderLines) {
+  if (hits.length === 0 && !reminderLines && !ctx.calendar) {
     text = saveHits.length
       ? "I can't read those channels (they're save-only), but these look like matches:"
       : "Nothing saved about that yet. Post it and I'll remember next time.";
@@ -109,7 +111,10 @@ Saved messages:
 ${sources || "(none matched)"}
 
 Upcoming reminders:
-${reminderLines || "(none)"}`,
+${reminderLines || "(none)"}
+
+Your calendar (next 2 weeks):
+${ctx.calendar || "(not connected)"}`,
     });
     text = linkCitations(text, hits.map(link));
     if (saveHits.length) text += "\n\nAlso in save-only channels (I don't read those):";

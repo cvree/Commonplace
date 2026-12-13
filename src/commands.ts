@@ -31,4 +31,19 @@ export const commandData = [
   new SlashCommandBuilder().setName("review").setDescription("Post the weekly review here right now"),
   new SlashCommandBuilder().setName("status").setDescription("What I've saved, and how much free AI is left today"),
   new SlashCommandBuilder().setName("export").setDescription("Download everything you can see as a file for any AI"),
+  new SlashCommandBuilder()
+    .setName("chart")
+    .setDescription("Chart the numbers you've logged (skin score, sleep, mood…)")
+    .addIntegerOption((o) => o.setName("days").setDescription("How far back (default 30)").setMinValue(7).setMaxValue(365)),
+  new SlashCommandBuilder()
+    .setName("calendar")
+    .setDescription("Connect your Google Calendar")
+    .addSubcommand((s) =>
+      s
+        .setName("connect")
+        .setDescription("Link your calendar (share it with the bot's Google address first)")
+        .addStringOption((o) => o.setName("calendar_id").setDescription("Usually your Gmail address").setRequired(true)),
+    )
+    .addSubcommand((s) => s.setName("disconnect").setDescription("Stop reading or adding to your calendar"))
+    .addSubcommand((s) => s.setName("week").setDescription("Show your next 7 days")),
 ].map((c) => c.toJSON());

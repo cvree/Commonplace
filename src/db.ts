@@ -59,6 +59,14 @@ export interface Reminder {
   status: "pending" | "done";
 }
 
+export interface MetricPoint {
+  author_name: string;
+  name: string;
+  value: number;
+  unit: string;
+  at: number;
+}
+
 export interface SearchHit {
   message_id: string;
   channel_id: string;
@@ -144,6 +152,29 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE TABLE IF NOT EXISTS state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS media (
+  message_id TEXT PRIMARY KEY,
+  description TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS metrics (
+  message_id TEXT NOT NULL,
+  guild_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  name TEXT NOT NULL,
+  value REAL NOT NULL,
+  unit TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, name)
+);
+CREATE INDEX IF NOT EXISTS metrics_at ON metrics(guild_id, at);
+CREATE TABLE IF NOT EXISTS calendars (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  calendar_id TEXT NOT NULL,
+  PRIMARY KEY (guild_id, user_id)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
   message_id UNINDEXED,
@@ -262,6 +293,8 @@ export class Store {
     this.db.prepare("DELETE FROM messages WHERE id = ?").run(id);
     this.db.prepare("DELETE FROM entries WHERE message_id = ?").run(id);
     this.db.prepare("DELETE FROM links WHERE message_id = ?").run(id);
+    this.db.prepare("DELETE FROM media WHERE message_id = ?").run(id);
+    this.db.prepare("DELETE FROM metrics WHERE message_id = ?").run(id);
     this.db.prepare("DELETE FROM search WHERE message_id = ?").run(id);
   }
 
@@ -489,8 +522,10 @@ export class Store {
     if (!m) return;
     const e = this.entry(messageId);
     const links = this.linksFor(messageId);
+    const media = this.mediaFor(messageId);
     const body = [
       m.content,
+      media ?? "",
       e ? `${e.title} ${e.summary} ${e.tags.join(" ")} ${e.collection} ${e.group_key ?? ""}` : "",
       ...links.map((l) => `${l.title ?? ""} ${l.summary ?? ""}`),
     ]
@@ -520,6 +555,65 @@ export class Store {
     } catch {
       return []; // malformed query: treat as no results
     }
+  }
+
+  // ---------- photos ----------
+
+  setMedia(messageId: string, description: string): void {
+    this.db
+      .prepare("INSERT INTO media (message_id, description) VALUES (?, ?) ON CONFLICT(message_id) DO UPDATE SET description = excluded.description")
+      .run(messageId, description);
+    this.reindex(messageId);
+  }
+
+  mediaFor(messageId: string): string | null {
+    const row = this.db.prepare("SELECT description FROM media WHERE message_id = ?").get(messageId) as { description: string } | undefined;
+    return row?.description ?? null;
+  }
+
+  // ---------- tracked numbers (skin score, sleep hours…) ----------
+
+  saveMetrics(row: StoredMessage, metrics: { name: string; value: number; unit: string }[]): void {
+    this.db.prepare("DELETE FROM metrics WHERE message_id = ?").run(row.id);
+    const insert = this.db.prepare(
+      `INSERT INTO metrics (message_id, guild_id, channel_id, author_name, name, value, unit, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    );
+    for (const m of metrics) insert.run(row.id, row.guild_id, row.channel_id, row.author_name, m.name, m.value, m.unit, row.created_at);
+  }
+
+  metricsSince(guildId: string, since: number, channelIds: Set<string>): MetricPoint[] {
+    return (
+      this.db
+        .prepare("SELECT channel_id, author_name, name, value, unit, at FROM metrics WHERE guild_id = ? AND at >= ? ORDER BY at")
+        .all(guildId, since) as unknown as (MetricPoint & { channel_id: string })[]
+    ).filter((p) => channelIds.has(p.channel_id));
+  }
+
+  // ---------- Google Calendar links ----------
+
+  setCalendar(guildId: string, userId: string, userName: string, calendarId: string | null): void {
+    if (calendarId === null) {
+      this.db.prepare("DELETE FROM calendars WHERE guild_id = ? AND user_id = ?").run(guildId, userId);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO calendars (guild_id, user_id, user_name, calendar_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT(guild_id, user_id) DO UPDATE SET user_name = excluded.user_name, calendar_id = excluded.calendar_id`,
+      )
+      .run(guildId, userId, userName, calendarId);
+  }
+
+  calendarFor(guildId: string, userId: string): string | null {
+    const row = this.db.prepare("SELECT calendar_id FROM calendars WHERE guild_id = ? AND user_id = ?").get(guildId, userId) as
+      | { calendar_id: string }
+      | undefined;
+    return row?.calendar_id ?? null;
+  }
+
+  calendars(guildId: string): { user_id: string; user_name: string; calendar_id: string }[] {
+    return this.db.prepare("SELECT user_id, user_name, calendar_id FROM calendars WHERE guild_id = ?").all(guildId) as any;
   }
 
   stats(guildId: string): { messages: number; entries: number; links: number; reminders: number } {
