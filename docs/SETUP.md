@@ -1,4 +1,4 @@
-# Setting up Commonplace
+# Setting up Dodo
 
 About 30 minutes for the basics. Costs $0 (your Google AI Pro plan covers the AI).
 
@@ -10,16 +10,19 @@ Basics:
 
 Extras, whenever you want them:
 5. Google Calendar (10 min)
-6. Use Commonplace from the Gemini app or Claude (10 min)
+6. Use Dodo from the Gemini app or Claude (10 min)
 
 ---
 
 ## 1. Make the bot in Discord
 
-1. Go to <https://discord.com/developers/applications> → **New Application** → name it (e.g. "Commonplace").
+1. Go to <https://discord.com/developers/applications> → **New Application** → name it (e.g. "Dodo").
 2. Left menu → **Bot**:
-   - Click **Reset Token**, copy it, and keep it somewhere safe. This is your `DISCORD_TOKEN`. Anyone with it controls the bot.
-   - Scroll to **Privileged Gateway Intents** and turn on **Server Members Intent** and **Message Content Intent**. Save.
+   - Optional: set the bot's icon and banner here.
+   - Click **Reset Token** → **Yes, do it!** → **Copy**. This is your `DISCORD_TOKEN`. Discord shows it only once, and anyone with it controls the bot.
+   - Scroll to **Privileged Gateway Intents** and turn on **both** **Server Members Intent** and **Message Content Intent**.
+   - Ignore the **Bot Permissions** checkboxes below them: they only build a number, and the invite link in step 4 already has it.
+   - Click **Save Changes** in the bar at the bottom.
 3. Left menu → **OAuth2** → copy the **Client ID**.
 4. Open this link with your Client ID pasted in, pick your server, and approve:
 
@@ -64,7 +67,7 @@ Google gives everyone one small server for free, forever. You do need a card on 
    sudo apt-get update && sudo apt-get install -y git
    ```
    ```bash
-   git clone https://github.com/cvree/commonplace.git && cd commonplace
+   git clone https://github.com/cvree/commonplace.git dodo && cd dodo
    ```
    ```bash
    bash deploy/install.sh
@@ -76,14 +79,14 @@ Google gives everyone one small server for free, forever. You do need a card on 
    Paste `DISCORD_TOKEN` and `GEMINI_API_KEY`, and set `TIMEZONE` (e.g. `America/Los_Angeles`). Save with **Ctrl+O**, **Enter**, then exit with **Ctrl+X**.
 5. Start it:
    ```bash
-   sudo systemctl start commonplace
+   sudo systemctl start dodo
    ```
    ```bash
-   journalctl -u commonplace -f
+   journalctl -u dodo -f
    ```
    You should see "Logged in as…" and then it saving your server's history. Press **Ctrl+C** to stop watching. The bot keeps running.
 
-**To update later:** SSH in, `cd commonplace`, then `bash deploy/update.sh`.
+**To update later:** SSH in, `cd dodo`, then `bash deploy/update.sh`.
 
 ## 4. iPhone: two-tap saving from Instagram, YouTube, TikTok, Safari
 
@@ -100,20 +103,20 @@ Tip: in Discord, long-press **#inbox** and favorite it, so it's always first in 
 The bot uses a "robot" Google account to read your calendar and add events. You share your calendar with it, the same way you'd share with a friend.
 
 1. In <https://console.cloud.google.com> (same project as the server): search **Google Calendar API** → **Enable**.
-2. Search **Service accounts** → **Create service account** → name it `commonplace` → **Done**.
+2. Search **Service accounts** → **Create service account** → name it `dodo` → **Done**.
 3. Click it → **Keys** → **Add key** → **JSON**. A file downloads.
 4. Copy the robot's email address (it ends in `iam.gserviceaccount.com`).
 5. Put the key file on the server: in the SSH window, click the gear (⚙) → **Upload file**, then:
    ```bash
-   mv ~/*.json ~/commonplace/google-key.json && chmod 600 ~/commonplace/google-key.json
+   mv ~/*.json ~/dodo/google-key.json && chmod 600 ~/dodo/google-key.json
    ```
-6. `nano ~/commonplace/.env` → set `GOOGLE_SERVICE_ACCOUNT_FILE=/home/YOUR_NAME/commonplace/google-key.json` → `sudo systemctl restart commonplace`.
+6. `nano ~/dodo/.env` → set `GOOGLE_SERVICE_ACCOUNT_FILE=/home/YOUR_NAME/dodo/google-key.json` → `sudo systemctl restart dodo`.
 7. **Each person**, in Google Calendar on a computer: ⚙ Settings → your calendar → **Share with specific people** → add the robot email → **Make changes to events**.
 8. In Discord: `/calendar connect calendar_id:you@gmail.com`.
 
 Then: say "dentist Thursday 3pm" and the bot offers a **📅 Add to Google Calendar** button. Your week shows up in the Sunday review and in answers only you can see (DMs).
 
-## 6. Use Commonplace from the Gemini app or Claude (optional)
+## 6. Use Dodo from the Gemini app or Claude (optional)
 
 Ask the Gemini app "what skincare stuff did I save this month?", or say "save this conversation to my Discord", and it happens.
 
@@ -121,10 +124,10 @@ Ask the Gemini app "what skincare stuff did I save this month?", or say "save th
 2. Get your Discord user ID: Discord **Settings → Advanced → Developer Mode** on, then right-click your name → **Copy User ID**.
 3. In the SSH window:
    ```bash
-   cd ~/commonplace && bash deploy/enable-connector.sh YOUR_DISCORD_USER_ID
+   cd ~/dodo && bash deploy/enable-connector.sh YOUR_DISCORD_USER_ID
    ```
 4. It prints an address like `https://34-12-56-78.sslip.io/mcp/…`. **Keep it private.** Anyone with it can read what you can.
-5. **Gemini:** on a computer, go to gemini.google.com → **Settings → Connected apps** → add a custom app → paste the address. It then works in the iPhone app too. Type **@Commonplace** in a chat to use it.
+5. **Gemini:** on a computer, go to gemini.google.com → **Settings → Connected apps** → add a custom app → paste the address. It then works in the iPhone app too. Type **@Dodo** in a chat to use it.
 6. **Claude (optional):** claude.ai → **Settings → Connectors → Add custom connector** → paste the same address.
 
 What it can do: search your saved stuff, list recent saves, show what's coming up, save a summary of the chat to Discord, set a reminder. It sees what you can see in Discord, **except save-only channels**.
@@ -173,11 +176,11 @@ Each channel has a mode:
 
 | Problem | Fix |
 |---|---|
-| Bot is online but ignores messages | Turn on **Message Content Intent** (step 1.2), then `sudo systemctl restart commonplace` |
+| Bot is online but ignores messages | Turn on **Message Content Intent** (step 1.2), then `sudo systemctl restart dodo` |
 | "Used up today's AI budget" | Normal on heavy days on the free tier. Everything is saved and gets filed after midnight Pacific. Turning on your AI Pro credits (step 2) mostly ends this. |
 | Gemini says it can't reach the connector | Check step 6.1 (HTTP/HTTPS boxes), then `sudo systemctl status caddy` |
 | Calendar says it can't see your calendar | Share it with the robot email (step 5.7) with "Make changes to events" |
-| Reels only get a short summary | Instagram often blocks servers. Optional: export Instagram cookies from a logged-in browser to a `cookies.txt` file on the server and set `YT_DLP_COOKIES=/home/you/commonplace/cookies.txt`. Use a cookies file only from your own account, and know Instagram may flag automated access. |
+| Reels only get a short summary | Instagram often blocks servers. Optional: export Instagram cookies from a logged-in browser to a `cookies.txt` file on the server and set `YT_DLP_COOKIES=/home/you/dodo/cookies.txt`. Use a cookies file only from your own account, and know Instagram may flag automated access. |
 | Lists don't pin | Give the bot's role **Pin Messages** in Server Settings → Roles |
 | Tidy-up says some steps didn't work | Give the bot's role **Manage Channels** and **Manage Roles**, and drag it above other roles in Server Settings → Roles |
 | No check-ins | Did you tap **Start** in #today (or run `/life start`)? Check-ins come at `MORNING_HOUR` and `EVENING_HOUR` in your `TIMEZONE`. |

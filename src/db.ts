@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 /**
- * How Commonplace treats a channel.
+ * How Dodo treats a channel.
  * - full: saved, searchable, and read by the AI (filing, summaries, answers)
  * - save: saved and keyword-searchable, but NEVER sent to the AI
  * - off:  ignored completely; nothing is saved

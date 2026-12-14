@@ -107,7 +107,7 @@ export async function summarizeLink(
 }
 
 async function downloadVideo(url: string, ytDlp: string, cookies: string | null): Promise<{ dir: string; path: string } | null> {
-  const dir = await mkdtemp(join(tmpdir(), "commonplace-"));
+  const dir = await mkdtemp(join(tmpdir(), "dodo-"));
   const args = ["-f", "b[filesize<60M]/b", "-o", join(dir, "video.%(ext)s"), "--no-playlist", "--max-filesize", "60M"];
   if (cookies) args.push("--cookies", cookies);
   args.push(url);
@@ -129,7 +129,7 @@ export interface Page {
 
 export async function readPage(url: string): Promise<Page> {
   const res = await fetch(url, {
-    headers: { "User-Agent": "Mozilla/5.0 (compatible; CommonplaceBot/1.0)", Accept: "text/html,*/*" },
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; DodoBot/1.0)", Accept: "text/html,*/*" },
     redirect: "follow",
     signal: AbortSignal.timeout(20_000),
   });

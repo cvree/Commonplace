@@ -6,7 +6,7 @@ const STOP = new Set(
   `a an and are as at be but by can could did do does for from had has have how i if in into is it its just like
    me my of on or our she he so that the their them then there these they this to up us was we were what when where
    which who why will with would you your about any did didnt dont get got know saved save said say remember
-   tell show find thing things stuff one ones again please hey bot commonplace was were last time ever`.split(/\s+/),
+   tell show find thing things stuff one ones again please hey bot dodo was were last time ever`.split(/\s+/),
 );
 
 /** Turn a question into a forgiving full-text query: any keyword, prefix-matched. */

@@ -24,7 +24,7 @@ echo "== Installing yt-dlp (for Instagram/TikTok reels)"
 sudo curl -fsSL -o /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
 sudo chmod +x /usr/local/bin/yt-dlp
 
-echo "== Building Commonplace"
+echo "== Building Dodo"
 npm ci
 npm run build
 
@@ -35,9 +35,9 @@ if [ ! -f .env ]; then
 fi
 
 echo "== Making it start on boot and restart if it crashes"
-sudo tee /etc/systemd/system/commonplace.service >/dev/null <<UNIT
+sudo tee /etc/systemd/system/dodo.service >/dev/null <<UNIT
 [Unit]
-Description=Commonplace Discord bot
+Description=Dodo Discord bot
 After=network-online.target
 Wants=network-online.target
 
@@ -52,10 +52,10 @@ RestartSec=10
 WantedBy=multi-user.target
 UNIT
 sudo systemctl daemon-reload
-sudo systemctl enable commonplace >/dev/null
+sudo systemctl enable dodo >/dev/null
 
 echo
 echo "Almost done:"
 echo "  1. nano .env        (paste DISCORD_TOKEN and GEMINI_API_KEY, set TIMEZONE)"
-echo "  2. sudo systemctl start commonplace"
-echo "  3. journalctl -u commonplace -f     (watch it work; Ctrl+C to stop watching)"
+echo "  2. sudo systemctl start dodo"
+echo "  3. journalctl -u dodo -f     (watch it work; Ctrl+C to stop watching)"

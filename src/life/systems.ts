@@ -2,7 +2,7 @@ import type { AreaKey } from "../collections.js";
 
 /**
  * The 52 life systems. Each is a small habit or one-time setup that makes life run itself.
- * Commonplace nudges each one at its own rhythm, counts what you do, and shows the score on Sunday.
+ * Dodo nudges each one at its own rhythm, counts what you do, and shows the score on Sunday.
  */
 export type Cadence = "daily" | "weekly" | "monthly" | "quarterly" | "seasonal" | "annually" | "once" | "ongoing" | "as-needed";
 

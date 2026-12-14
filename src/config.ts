@@ -61,7 +61,7 @@ export function loadConfig(): Config {
       perDay: num("GEMINI_SMART_PER_DAY", 20),
     },
     timezone: env("TIMEZONE", "America/Los_Angeles"),
-    dbPath: env("DB_PATH", "data/commonplace.db"),
+    dbPath: env("DB_PATH", "data/dodo.db"),
     dailyReserve: num("DAILY_RESERVE", 150),
     reviewDay: num("REVIEW_DAY", 0),
     reviewHour: num("REVIEW_HOUR", 18),

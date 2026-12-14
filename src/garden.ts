@@ -448,9 +448,9 @@ export function takeSnapshot(guild: Guild): Snapshot {
 /** Move a channel without touching who can see it. */
 async function moveKeepingAccess(ch: GuildChannel, parentId: string | null): Promise<void> {
   const before = saveOverwrites(ch);
-  await ch.setParent(parentId, { lockPermissions: false, reason: "Commonplace gardener" });
+  await ch.setParent(parentId, { lockPermissions: false, reason: "Dodo gardener" });
   if (JSON.stringify(saveOverwrites(ch)) !== JSON.stringify(before)) {
-    await ch.permissionOverwrites.set(restoreOverwrites(before), "Commonplace gardener: keep access the same");
+    await ch.permissionOverwrites.set(restoreOverwrites(before), "Dodo gardener: keep access the same");
   }
 }
 
@@ -479,7 +479,7 @@ export async function applyGarden(guild: Guild, plan: GardenPlan, members: Membe
       cat = await guild.channels.create({
         name,
         type: ChannelType.GuildCategory,
-        reason: "Commonplace gardener",
+        reason: "Dodo gardener",
         permissionOverwrites: owner
           ? [
               { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
@@ -513,13 +513,13 @@ export async function applyGarden(guild: Guild, plan: GardenPlan, members: Membe
   for (const r of plan.renames) {
     await step(`rename #${r.from}`, async () => {
       const ch = guild.channels.cache.get(r.channelId) as GuildChannel | undefined;
-      await ch?.setName(r.to, "Commonplace gardener");
+      await ch?.setName(r.to, "Dodo gardener");
     });
   }
   for (const c of plan.creates) {
     await step(`create #${c.name}`, async () => {
       const parent = await ensureCategory(c.section);
-      const ch = await guild.channels.create({ name: c.name, type: ChannelType.GuildText, parent, topic: c.topic, reason: "Commonplace gardener" });
+      const ch = await guild.channels.create({ name: c.name, type: ChannelType.GuildText, parent, topic: c.topic, reason: "Dodo gardener" });
       if (c.section.startsWith("private:")) await ch.lockPermissions(); // match the private category exactly
       snapshot.created.channels.push(ch.id);
       result.created.push({ id: ch.id, name: ch.name, mode: c.mode, collection: c.collection, section: c.section });
@@ -539,7 +539,7 @@ export async function applyGarden(guild: Guild, plan: GardenPlan, members: Membe
     await step(`remove ${cat.name}`, async () => {
       const ch = guild.channels.cache.get(cat.id);
       const children = guild.channels.cache.filter((c) => c.parentId === cat.id);
-      if (ch && children.size === 0) await ch.delete("Commonplace gardener: empty");
+      if (ch && children.size === 0) await ch.delete("Dodo gardener: empty");
     });
   }
 
@@ -593,7 +593,7 @@ export async function undoGarden(guild: Guild, snap: Snapshot, isUnused: (channe
       continue;
     }
     await step(`restore ${c.name}`, async () => {
-      const made = await guild.channels.create({ name: c.name, type: ChannelType.GuildCategory, permissionOverwrites: restoreOverwrites(c.overwrites), reason: "Commonplace undo" });
+      const made = await guild.channels.create({ name: c.name, type: ChannelType.GuildCategory, permissionOverwrites: restoreOverwrites(c.overwrites), reason: "Dodo undo" });
       catId.set(c.id, made.id);
     });
   }
@@ -603,7 +603,7 @@ export async function undoGarden(guild: Guild, snap: Snapshot, isUnused: (channe
     const parent = c.parentId ? (catId.get(c.parentId) ?? null) : null;
     await step(`restore #${c.name}`, async () => {
       if (ch.parentId !== parent) await moveKeepingAccess(ch, parent);
-      if (ch.name !== c.name) await ch.setName(c.name, "Commonplace undo");
+      if (ch.name !== c.name) await ch.setName(c.name, "Dodo undo");
       if (JSON.stringify(saveOverwrites(ch)) !== JSON.stringify(c.overwrites)) await ch.permissionOverwrites.set(restoreOverwrites(c.overwrites));
     });
   }
@@ -611,14 +611,14 @@ export async function undoGarden(guild: Guild, snap: Snapshot, isUnused: (channe
     const ch = guild.channels.cache.get(id);
     if (!ch) continue;
     await step(`remove #${ch.name}`, async () => {
-      if (isUnused(id)) await ch.delete("Commonplace undo");
+      if (isUnused(id)) await ch.delete("Dodo undo");
     });
   }
   for (const id of snap.created.categories) {
     const cat = guild.channels.cache.get(id);
     if (!cat) continue;
     await step(`remove ${cat.name}`, async () => {
-      if (guild.channels.cache.filter((c) => c.parentId === id).size === 0) await cat.delete("Commonplace undo");
+      if (guild.channels.cache.filter((c) => c.parentId === id).size === 0) await cat.delete("Dodo undo");
     });
   }
   await step("order", async () => {

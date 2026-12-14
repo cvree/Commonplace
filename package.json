@@ -1,5 +1,5 @@
 {
-  "name": "commonplace",
+  "name": "dodo",
   "version": "1.0.0",
   "description": "Your Discord server, upgraded with a brain.",
   "main": "dist/index.js",

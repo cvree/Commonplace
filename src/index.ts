@@ -2,7 +2,7 @@ import { loadConfig } from "./config.js";
 import { Store } from "./db.js";
 import { Limiter } from "./brain/limiter.js";
 import { GeminiBrain } from "./brain/gemini.js";
-import { Commonplace } from "./bot.js";
+import { Dodo } from "./bot.js";
 import { GoogleCalendar, loadServiceAccount } from "./calendar.js";
 import { startConnector } from "./connector.js";
 
@@ -10,7 +10,7 @@ const config = loadConfig();
 const store = new Store(config.dbPath);
 const brain = new GeminiBrain(config, new Limiter(store, config.dailyReserve));
 const calendar = config.googleServiceAccountFile ? new GoogleCalendar(loadServiceAccount(config.googleServiceAccountFile)) : null;
-const bot = new Commonplace(config, store, brain, calendar);
+const bot = new Dodo(config, store, brain, calendar);
 
 if (calendar) console.log(`Google Calendar on. People share their calendar with ${calendar.robotEmail}.`);
 if (config.connector) {

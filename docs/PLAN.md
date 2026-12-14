@@ -1,6 +1,6 @@
-# Commonplace: product plan
+# Dodo: product plan
 
-> **Your Discord server, upgraded with a brain.** Post anything, anywhere: a thought, a reel, a quote, a gift idea, a skin check-in. Commonplace files it, summarizes it, remembers it, reminds you about it, and answers questions with links back to the original message. No commands required.
+> **Your Discord server, upgraded with a brain.** Post anything, anywhere: a thought, a reel, a quote, a gift idea, a skin check-in. Dodo files it, summarizes it, remembers it, reminds you about it, and answers questions with links back to the original message. No commands required.
 
 Built for a household: you, your partner, and maybe one or two friends. Open source and polished enough to show off.
 
@@ -16,7 +16,7 @@ Built for a household: you, your partner, and maybe one or two friends. Open sou
 5. **Plans become real.** "Dentist Thursday 3pm" → the bot proposes a Google Calendar event → one tap ✅. "Remind me to text Sam on Friday" becomes a Friday ping.
 6. **Sunday weekly review, automatically.** What you logged, a skin and health trend chart, open loops, next week's calendar, upcoming birthdays with matching gift ideas, and 1–3 suggestions.
 7. **The server tends itself.** Ask "reorganize my server" (or accept a monthly suggestion). You get a visual preview of the proposed categories and channels → approve → it rebuilds, moves content, and can undo.
-8. **Your AI chats flow in.** In Claude: "log this conversation to Commonplace under Projects" → a summary and key decisions appear in Discord. Later, "export a brief on Project X" gives a markdown file you can paste into any AI.
+8. **Your AI chats flow in.** In Claude: "log this conversation to Dodo under Projects" → a summary and key decisions appear in Discord. Later, "export a brief on Project X" gives a markdown file you can paste into any AI.
 9. **Private stays private.** Your partner's questions never surface your private journal, and the reverse.
 
 ### Measurable targets
@@ -46,7 +46,7 @@ Built for a household: you, your partner, and maybe one or two friends. Open sou
  (type, share reels, upload photos)            ("log this", "what did I save about…")
             │                                               │
             ▼                                               ▼
- ┌──────────────────────────── Commonplace (one process, free cloud server) ───────────────────┐
+ ┌──────────────────────────── Dodo (one process, free cloud server) ──────────────────────────┐
  │ Discord gateway (discord.js) ── every message, edit, reaction                          │
  │        │                                                                               │
  │        ▼                                                                               │
@@ -78,7 +78,7 @@ Built for a household: you, your partner, and maybe one or two friends. Open sou
 | Language | **TypeScript** (discord.js + Claude Agent SDK TS) | Best Discord library. The SDK is first-class in TS. Same language as the official plugin. |
 | Storage | **SQLite** (+ FTS5; `sqlite-vec` later if needed) | One file, zero ops, easy backup. Plenty for 4 users. |
 | AI (always-on bot) | **Gemini API on your Google AI Pro credits** (free tier works too), behind a swappable "brain" interface. A quick model for nearly everything, a smarter one for the weekly review. | Free, and allowed. Anthropic's rules don't let a bot that serves other people (your partner, friends) run on a Claude Pro login. |
-| AI (your own deep thinking) | **Claude Pro, from the Claude app**, connected to Commonplace through a custom connector (Phase 4) | That's ordinary use of your own subscription. Good for private reflection, too, since save-only channels never go to Gemini. |
+| AI (your own deep thinking) | **Claude Pro, from the Claude app**, connected to Dodo through a custom connector (Phase 4) | That's ordinary use of your own subscription. Good for private reflection, too, since save-only channels never go to Gemini. |
 | Hosting | **Google Cloud's free e2-micro server** | $0, always on. Gemini watches YouTube links itself, so YouTube's block on cloud servers doesn't matter. |
 | Public URL for MCP | **Cloudflare Tunnel** | Free HTTPS with no port forwarding. Claude.ai connectors require public HTTPS. |
 | Collections in Discord | **Forum channels with tags** for libraries (videos, quotes, projects, gifts-per-person). **Text channels** for logs and chat. | Forums give native browsable lists with tag filters on mobile. |
@@ -93,7 +93,7 @@ Built for a household: you, your partner, and maybe one or two friends. Open sou
 🎁 PEOPLE       #gift-ideas (forum: one post per person, living list pinned)
 📅 PLAN         #this-week (bot-maintained schedule) · #reminders · #projects (forum)
 🏠 SHARED       #us (shared plans, dates, groceries) · #general
-🤖 COMMONPLACE  #ask · #weekly-review · #bot-log (what it filed, undo buttons)
+🦤 DODO     #ask · #weekly-review · #bot-log (what it filed, undo buttons)
 ```
 
 ### Data model (first cut)
@@ -143,8 +143,8 @@ It's a real taste of "post → AI files and replies". Limits: it runs only while
 - [ ] Nightly consolidation: link related ideas, merge duplicates, resurface forgotten items (the "decay" idea from agent-second-brain).
 
 ### Phase 4: Talk to it from anywhere (week 5)
-- [ ] Commonplace **MCP server** (remote HTTPS + auth token): `search`, `get_entry`, `log_conversation`, `add_entry`, `export_brief`.
-- [ ] Add it as a custom connector in Claude.ai (works on Pro). Test "log this conversation to Commonplace".
+- [ ] Dodo **MCP server** (remote HTTPS + auth token): `search`, `get_entry`, `log_conversation`, `add_entry`, `export_brief`.
+- [ ] Add it as a custom connector in Claude.ai (works on Pro). Test "log this conversation to Dodo".
 - [ ] ChatGPT: a connector if your plan allows write actions. Otherwise share sheet or paste → `#inbox`, and the bot recognizes it as an AI conversation and summarizes it.
 - [ ] Markdown vault export (Obsidian-compatible) plus `export_brief` for project briefs.
 

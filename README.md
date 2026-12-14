@@ -1,8 +1,8 @@
-# Commonplace
+# 🦤 Dodo
 
 **Your Discord server, upgraded with a brain.**
 
-Post anything (a thought, an Instagram reel, a YouTube link, a quote, a gift idea, a skin check-in) and Commonplace quietly:
+Post anything (a thought, an Instagram reel, a YouTube link, a quote, a gift idea, a skin check-in) and Dodo quietly:
 
 - **files it** into the right list or channel, with no commands
 - **summarizes links** into plain-English takeaways with the source link

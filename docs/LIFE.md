@@ -1,6 +1,6 @@
 # Life systems and the gardener
 
-Commonplace organizes your whole life, not just your saves. Everything lives in one of **seven life areas** plus two hubs, and **52 small systems** keep each area running. Most systems take a tap a day or a few minutes a season. The bot does the remembering.
+Dodo organizes your whole life, not just your saves. Everything lives in one of **seven life areas** plus two hubs, and **52 small systems** keep each area running. Most systems take a tap a day or a few minutes a season. The bot does the remembering.
 
 ## The areas
 
@@ -61,7 +61,7 @@ Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/l
 
 ### 💪 Body (Physical Health)
 
-| # | System | Rhythm | What it is | How Commonplace runs it |
+| # | System | Rhythm | What it is | How Dodo runs it |
 |---|---|---|---|---|
 | 8 | 🥘 Weekly Meal Plan ⭐ | weekly, Sundays | Pick the week's meals once, shop once. | Shows up on its day |
 | 9 | 🌙 Evening Routine ⭐ | daily, evening check-in | The same few steps every night so tomorrow starts easy. | Button in your check-in |
@@ -74,7 +74,7 @@ Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/l
 
 ### 💛 Heart (Emotions)
 
-| # | System | Rhythm | What it is | How Commonplace runs it |
+| # | System | Rhythm | What it is | How Dodo runs it |
 |---|---|---|---|---|
 | 18 | 🎶 Mood Shift Playlist | when needed | Songs that reliably lift you, ready for a low day. | A low mood score gets your saved songs back |
 | 19 | 🩶 Grayscale Mode | one-time setup | A grey phone screen is far less tempting to scroll. | Setup queue, 2 at a time |
@@ -82,7 +82,7 @@ Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/l
 
 ### 🧠 Mind (Mind)
 
-| # | System | Rhythm | What it is | How Commonplace runs it |
+| # | System | Rhythm | What it is | How Dodo runs it |
 |---|---|---|---|---|
 | 21 | 📚 Reading Capture ⭐ | ongoing | Save the best lines and lessons from what you read and watch. | Counts when you post (posting in #quotes, #reading, #learning counts) |
 | 22 | ⚖️ Decision Journal | when needed | Write down big choices and why, then see how they turned out. | Asks how it went 3 months later |
@@ -92,7 +92,7 @@ Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/l
 
 ### 👥 People (Relationships)
 
-| # | System | Rhythm | What it is | How Commonplace runs it |
+| # | System | Rhythm | What it is | How Dodo runs it |
 |---|---|---|---|---|
 | 1 | 🎂 Birthday Reminders ⭐ | every 3 months, Jan, Apr, Jul, Oct 3rd | Never miss a birthday. I keep everyone's date and ping you a week early. | Pings a week before and on the day, with your gift ideas |
 | 11 | 🎁 Gift Ideas List ⭐ | ongoing | Save gift ideas the moment you hear them. | Counts when you post (posting in #gifts, #tastes counts) |
@@ -104,7 +104,7 @@ Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/l
 
 ### 💼 Work (Career)
 
-| # | System | Rhythm | What it is | How Commonplace runs it |
+| # | System | Rhythm | What it is | How Dodo runs it |
 |---|---|---|---|---|
 | 3 | 🛡️ Focus Blocker | daily, morning check-in | Block distracting apps during your focus hours. | Button in your check-in |
 | 4 | 📭 Inbox Cleanup | one-time setup | Get email to zero once, then keep it there. | Setup queue, 2 at a time |
@@ -119,7 +119,7 @@ Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/l
 
 ### 💵 Money (Money)
 
-| # | System | Rhythm | What it is | How Commonplace runs it |
+| # | System | Rhythm | What it is | How Dodo runs it |
 |---|---|---|---|---|
 | 5 | 📊 Basic Budget ⭐ | weekly, Sundays | A 10-minute weekly look at money in and money out. | Shows up on its day |
 | 6 | 🐖 Automated Savings | one-time setup | Savings move on payday, before you can spend them. | Setup queue, 2 at a time |
@@ -133,7 +133,7 @@ Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/l
 
 ### 🏠 Home (Environment)
 
-| # | System | Rhythm | What it is | How Commonplace runs it |
+| # | System | Rhythm | What it is | How Dodo runs it |
 |---|---|---|---|---|
 | 2 | 🔑 Password Manager | one-time setup | One app remembers every password, so you only remember one. | Setup queue, 2 at a time |
 | 12 | 🧳 Packing Checklist | when needed | One packing list you reuse, so you never forget the charger. | A trip in your plans gets the list; "pack: X" adds to it |

@@ -69,7 +69,7 @@ function isStorable(ch: GuildBasedChannel): boolean {
   ].includes(ch.type);
 }
 
-export class Commonplace implements ConnectorBackend {
+export class Dodo implements ConnectorBackend {
   readonly client: Client;
   private queue: string[] = [];
   private queueTimer: NodeJS.Timeout | null = null;
@@ -331,7 +331,7 @@ export class Commonplace implements ConnectorBackend {
     const photo = this.store.mediaFor(r.id);
     const attachments = (JSON.parse(r.attachments) as { name: string }[]).map((a) => a.name);
     const botId = this.client.user?.id;
-    const content = botId ? r.content.replaceAll(`<@${botId}>`, "@Commonplace").replaceAll(`<@!${botId}>`, "@Commonplace") : r.content;
+    const content = botId ? r.content.replaceAll(`<@${botId}>`, "@Dodo").replaceAll(`<@!${botId}>`, "@Dodo") : r.content;
     return {
       id: r.id,
       channel: this.channelName(r.channel_id),
@@ -850,7 +850,7 @@ export class Commonplace implements ConnectorBackend {
       case "export": {
         const member = await guild.members.fetch(i.user.id);
         const visible = this.viewableBy(guild, member);
-        const lines: string[] = [`# Commonplace export — ${guild.name}`, ""];
+        const lines: string[] = [`# Dodo export — ${guild.name}`, ""];
         for (const c of [...new Set(this.store.channels(guild.id).map((c) => c.collection).filter(Boolean)), "other"]) {
           const entries = this.store.entriesIn(guild.id, c as string, 1000).filter((e) => visible.has(e.channel_id));
           if (!entries.length) continue;
@@ -860,7 +860,7 @@ export class Commonplace implements ConnectorBackend {
           }
           lines.push("");
         }
-        const file = new AttachmentBuilder(Buffer.from(lines.join("\n")), { name: "commonplace-export.md" });
+        const file = new AttachmentBuilder(Buffer.from(lines.join("\n")), { name: "dodo-export.md" });
         await i.reply({ content: "Here's everything you can see, as a file you can hand to any AI.", files: [file], ephemeral: true });
         return;
       }

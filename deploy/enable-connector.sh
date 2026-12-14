@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turn on the connector so the Gemini app (or Claude) can use Commonplace.
+# Turn on the connector so the Gemini app (or Claude) can use Dodo.
 # Gives the server a free HTTPS address (<your-ip>.sslip.io) using Caddy.
 # Before running: in Google Cloud, edit the VM and tick "Allow HTTP traffic" and "Allow HTTPS traffic".
 # Run from inside the repo:  bash deploy/enable-connector.sh YOUR_DISCORD_USER_ID
@@ -37,7 +37,7 @@ set_env() { if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else ech
 set_env CONNECTOR_SECRET "$SECRET"
 set_env CONNECTOR_PORT 8787
 set_env CONNECTOR_OWNER_DISCORD_ID "$OWNER_ID"
-sudo systemctl restart commonplace
+sudo systemctl restart dodo
 
 echo
 echo "Your connector address (keep it private; anyone with it can read your saved stuff):"

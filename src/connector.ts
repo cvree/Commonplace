@@ -6,7 +6,7 @@ import { z } from "zod";
 import { COLLECTIONS } from "./collections.js";
 
 /**
- * A "connector" lets an AI app you already pay for (the Gemini app, Claude) read and add to Commonplace.
+ * A "connector" lets an AI app you already pay for (the Gemini app, Claude) read and add to Dodo.
  * It speaks MCP, the standard plug for AI apps. It acts as one person (the owner) and sees only what
  * they can see in Discord, minus save-only channels.
  */
@@ -21,13 +21,13 @@ export interface ConnectorBackend {
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 
 export function buildMcpServer(backend: ConnectorBackend, ownerId: string): McpServer {
-  const server = new McpServer({ name: "commonplace", version: "1.0.0" });
+  const server = new McpServer({ name: "dodo", version: "1.0.0" });
 
   server.registerTool(
     "search_saved",
     {
       title: "Search my saved stuff",
-      description: "Search everything saved in the Commonplace Discord server (quotes, videos, gift ideas, skin and health notes, plans, projects). Returns matches with links to the original messages.",
+      description: "Search everything saved in the Dodo Discord server (quotes, videos, gift ideas, skin and health notes, plans, projects). Returns matches with links to the original messages.",
       inputSchema: { query: z.string().describe("Words to look for") },
       annotations: { readOnlyHint: true },
     },
@@ -64,7 +64,7 @@ export function buildMcpServer(backend: ConnectorBackend, ownerId: string): McpS
     {
       title: "Save to my Discord",
       description:
-        "Save something to the Commonplace Discord server, where it gets sorted automatically. Use when the user says things like 'log this', 'save this conversation', 'add this to my notes'. Write a plain, jargon-free summary: key points and decisions, no filler.",
+        "Save something to the Dodo Discord server, where it gets sorted automatically. Use when the user says things like 'log this', 'save this conversation', 'add this to my notes'. Write a plain, jargon-free summary: key points and decisions, no filler.",
       inputSchema: {
         title: z.string().describe("Short plain title"),
         content: z.string().describe("The summary or note to save"),

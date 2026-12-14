@@ -1,4 +1,4 @@
-# Commonplace: research and landscape
+# Dodo: research and landscape
 
 _Researched December 2026. Facts marked **(verified)** were read from the source itself. Everything else comes from search summaries, vendor pages or general knowledge, so check it again before relying on it._
 
@@ -58,7 +58,7 @@ _Researched December 2026. Facts marked **(verified)** were read from the source
 | **MEE6 / Carl-bot** _(general knowledge)_ | Polished Discord UX: reaction roles, reminders, moderation, dashboards. | No memory or understanding of what you post. |
 | **Prompt-to-server bots** (Rodyat, Brewer) | Preview-then-build server setup. | One-shot. They never maintain or optimize afterward. |
 
-**The gap Commonplace fills:** capture with zero friction, in an app you already live in (Discord, on phone and desktop). AI that **files, summarizes, reminds, plans and reorganizes** without commands. Shared with a partner, with real privacy boundaries. Every answer links back to the original message. All data exportable to any AI.
+**The gap Dodo fills:** capture with zero friction, in an app you already live in (Discord, on phone and desktop). AI that **files, summarizes, reminds, plans and reorganizes** without commands. Shared with a partner, with real privacy boundaries. Every answer links back to the original message. All data exportable to any AI.
 
 ## 5. Constraints that change the design
 
