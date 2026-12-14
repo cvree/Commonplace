@@ -4,8 +4,62 @@ import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from "discord.j
 export const commandData = [
   new SlashCommandBuilder()
     .setName("setup")
-    .setDescription("Preview a tidy server layout, then build it with one tap")
+    .setDescription("Organize the server by life area: preview first, one tap to build, one tap to undo")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder()
+    .setName("garden")
+    .setDescription("Tidy the server: sort channels into life areas, archive quiet ones")
+    .addSubcommand((s) => s.setName("plan").setDescription("Show what I'd change (nothing changes until you approve)"))
+    .addSubcommand((s) => s.setName("undo").setDescription("Put the server back the way it was before the last tidy-up"))
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder()
+    .setName("life")
+    .setDescription("Your 52 life systems")
+    .addSubcommand((s) => s.setName("board").setDescription("All your systems by life area, with streaks"))
+    .addSubcommand((s) =>
+      s
+        .setName("start")
+        .setDescription("Turn on your systems and get daily check-ins")
+        .addStringOption((o) =>
+          o.setName("which").setDescription("All 52, or 12 basics to start").addChoices({ name: "all 52", value: "all" }, { name: "12 basics", value: "basic" }),
+        ),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("system")
+        .setDescription("How one system works")
+        .addStringOption((o) => o.setName("name").setDescription("Name or number").setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("on")
+        .setDescription("Turn a system on")
+        .addStringOption((o) => o.setName("name").setDescription("Name or number").setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("off")
+        .setDescription("Turn a system off")
+        .addStringOption((o) => o.setName("name").setDescription("Name or number").setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("checkins")
+        .setDescription("Where your check-ins go")
+        .addStringOption((o) =>
+          o
+            .setName("where")
+            .setDescription("Where to post them")
+            .setRequired(true)
+            .addChoices({ name: "#today", value: "today" }, { name: "a DM", value: "dm" }, { name: "nowhere (pause)", value: "off" }),
+        ),
+    ),
+  new SlashCommandBuilder()
+    .setName("birthday")
+    .setDescription("Save someone's birthday (or just say \"Mom's birthday is March 3\")")
+    .addStringOption((o) => o.setName("name").setDescription("Who").setRequired(true))
+    .addStringOption((o) => o.setName("date").setDescription("e.g. March 3 or 3/3").setRequired(true)),
+  new SlashCommandBuilder().setName("birthdays").setDescription("Everyone's birthdays, soonest first"),
   new SlashCommandBuilder()
     .setName("mode")
     .setDescription("Choose what I do in a channel")

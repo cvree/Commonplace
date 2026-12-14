@@ -1,0 +1,631 @@
+import {
+  ChannelType,
+  OverwriteType,
+  PermissionFlagsBits,
+  type CategoryChannel,
+  type Guild,
+  type GuildBasedChannel,
+  type GuildChannel,
+  type OverwriteResolvable,
+} from "discord.js";
+import {
+  AREAS,
+  COLLECTIONS,
+  HQ_CHANNELS,
+  area as areaOf,
+  collection as collectionOf,
+  collectionForChannel,
+  isInboxLike,
+  type AreaKey,
+} from "./collections.js";
+import type { ChannelMode } from "./db.js";
+import type { Brain } from "./brain/brain.js";
+import { parseJson } from "./brain/brain.js";
+
+/**
+ * The gardener: sorts every channel into a life area, sends quiet ones to an Archive category,
+ * fills empty areas, and tidies names. It only ever proposes; nothing changes until someone approves.
+ * Nothing is deleted except categories left empty, and who can see each channel never changes.
+ */
+
+const DAY = 86_400_000;
+export const ARCHIVE = "🗄️ Archive";
+
+export interface GChannel {
+  id: string;
+  name: string;
+  kind: "text" | "forum" | "voice" | "other";
+  parentId: string | null;
+  position: number;
+  createdAt: number;
+  /** Last message or post, from Discord itself. */
+  lastActivity: number | null;
+  mode: ChannelMode | null;
+  /** Set when exactly one person (plus the bot) can see the channel. */
+  privateTo: string | null;
+  /** The server's rules or system channel: never moved. */
+  pinned?: boolean;
+}
+
+export interface GCategory {
+  id: string;
+  name: string;
+  position: number;
+}
+
+export interface Member {
+  id: string;
+  name: string;
+}
+
+/** A section is a life area, a person's private category, or the archive. */
+export type Section = AreaKey | `private:${string}` | "archive";
+
+export interface Placement {
+  channelId: string;
+  name: string;
+  section: Section;
+  collection: string | null;
+  ownerId: string | null;
+}
+
+export interface GardenPlan {
+  /** Every text channel's new home, including ones that don't move. */
+  placements: Placement[];
+  moves: { channelId: string; name: string; from: string | null; to: Section; why: "sort" | "revive" }[];
+  renames: { channelId: string; from: string; to: string }[];
+  creates: { name: string; section: Section; collection: string | null; mode: ChannelMode; topic: string }[];
+  /** `section` is where it would go if you'd rather not archive. */
+  archives: { channelId: string; name: string; from: string | null; section: Section; quietDays: number | null }[];
+  unsure: { channelId: string; name: string }[];
+  removeCategories: { id: string; name: string }[];
+  /** Section order, top to bottom. */
+  order: Section[];
+}
+
+export interface GardenOptions {
+  now?: number;
+  /** Days without a message before a channel counts as quiet. */
+  quietDays?: number;
+  /** AI guesses for channels the name rules couldn't place (channel id → collection key). */
+  guesses?: Map<string, string>;
+}
+
+const letters = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+export function sectionCategoryName(section: Section, members: Member[]): string {
+  if (section === "archive") return ARCHIVE;
+  if (section.startsWith("private:")) {
+    const m = members.find((x) => x.id === section.slice(8));
+    return `🔒 ${m?.name ?? "Private"}`;
+  }
+  return areaOf(section)!.category;
+}
+
+/** Which section an existing category already is, if any. */
+export function sectionOfCategory(name: string, members: Member[]): Section | null {
+  const n = letters(name);
+  if (n === letters(ARCHIVE)) return "archive";
+  for (const a of AREAS) if (letters(a.category) === n) return a.key;
+  for (const m of members) if (n === letters(`🔒 ${m.name}`)) return `private:${m.id}`;
+  return null;
+}
+
+function firstName(name: string): string {
+  return (name.toLowerCase().match(/[a-z]+/)?.[0] ?? "").trim();
+}
+
+/** Whose channel this is, from a member's first name in the channel or category name. */
+export function ownerOf(channelName: string, categoryName: string | null, members: Member[]): Member | null {
+  const words = new Set(`${channelName} ${categoryName ?? ""}`.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  const hits = members.filter((m) => firstName(m.name).length >= 3 && words.has(firstName(m.name)));
+  return hits.length === 1 ? hits[0]! : null;
+}
+
+/** Best guess at a channel's collection: its own name, then its category's name, then the AI's guess. */
+export function placeChannel(ch: GChannel, categoryName: string | null, guess?: string): { section: AreaKey | null; collection: string | null } {
+  const n = ch.name.toLowerCase();
+  if (HQ_CHANNELS.includes(n) || isInboxLike(n)) return { section: "hq", collection: collectionForChannel(n) };
+  const coll = collectionForChannel(ch.name) ?? (categoryName ? collectionForChannel(categoryName) : null) ?? (guess && collectionOf(guess) ? guess : null);
+  return coll ? { section: collectionOf(coll)!.area, collection: coll } : { section: null, collection: null };
+}
+
+export function planGarden(channels: GChannel[], categories: GCategory[], members: Member[], opts: GardenOptions = {}): GardenPlan {
+  const now = opts.now ?? Date.now();
+  const quietMs = (opts.quietDays ?? 60) * DAY;
+  const catName = new Map(categories.map((c) => [c.id, c.name]));
+  const catSection = new Map(categories.map((c) => [c.id, sectionOfCategory(c.name, members)]));
+
+  const plan: GardenPlan = { placements: [], moves: [], renames: [], creates: [], archives: [], unsure: [], removeCategories: [], order: [] };
+  const movable = channels.filter((c) => (c.kind === "text" || c.kind === "forum") && !c.pinned);
+
+  // 1. Place every channel.
+  for (const ch of movable) {
+    const parentName = ch.parentId ? (catName.get(ch.parentId) ?? null) : null;
+    const current = ch.parentId ? (catSection.get(ch.parentId) ?? null) : null;
+    const owner = ownerOf(ch.name, parentName, members);
+    let section: Section | null;
+    let coll: string | null = null;
+    if (ch.privateTo) {
+      section = `private:${ch.privateTo}`;
+      coll = collectionForChannel(ch.name);
+    } else {
+      const p = placeChannel(ch, current === "archive" ? null : parentName, opts.guesses?.get(ch.id));
+      section = p.section;
+      coll = p.collection;
+    }
+
+    if (current === "archive") {
+      const recent = ch.lastActivity !== null && now - ch.lastActivity < 14 * DAY;
+      if (!recent || !section) {
+        plan.placements.push({ channelId: ch.id, name: ch.name, section: "archive", collection: coll, ownerId: owner?.id ?? null });
+        continue;
+      }
+      plan.moves.push({ channelId: ch.id, name: ch.name, from: parentName, to: section, why: "revive" });
+    } else if (!section) {
+      plan.unsure.push({ channelId: ch.id, name: ch.name });
+      continue;
+    } else if (current !== section) {
+      plan.moves.push({ channelId: ch.id, name: ch.name, from: parentName, to: section, why: "sort" });
+    }
+    plan.placements.push({ channelId: ch.id, name: ch.name, section, collection: coll, ownerId: owner?.id ?? ch.privateTo ?? null });
+  }
+
+  // 2. Quiet channels go to the archive, as long as their area keeps at least one channel.
+  const byId = new Map(channels.map((c) => [c.id, c]));
+  const live = () => plan.placements.filter((p) => p.section !== "archive");
+  const sections = [...new Set(live().map((p) => p.section))];
+  for (const section of sections) {
+    if (section.startsWith("private:")) continue;
+    const here = live().filter((p) => p.section === section);
+    const quiet = here
+      .map((p) => ({ p, ch: byId.get(p.channelId)! }))
+      .filter(({ ch, p }) => {
+        if (section === "hq" && HQ_CHANNELS.includes(p.name)) return false;
+        if (now - ch.createdAt < 14 * DAY) return false; // too new to judge
+        return ch.lastActivity === null || now - ch.lastActivity > quietMs;
+      })
+      .sort((a, b) => (a.ch.lastActivity ?? 0) - (b.ch.lastActivity ?? 0));
+    let remaining = here.length;
+    for (const { p, ch } of quiet) {
+      if (remaining <= 1) break;
+      remaining--;
+      const from = ch.parentId ? (catName.get(ch.parentId) ?? null) : null;
+      plan.archives.push({ channelId: p.channelId, name: p.name, from, section: p.section, quietDays: ch.lastActivity === null ? null : Math.floor((now - ch.lastActivity) / DAY) });
+      p.section = "archive";
+      plan.moves = plan.moves.filter((m) => m.channelId !== p.channelId);
+    }
+  }
+
+  // 3. Two channels with the same name in one area get their owner's name added.
+  for (const section of new Set(plan.placements.map((p) => p.section))) {
+    const here = plan.placements.filter((p) => p.section === section);
+    const byName = new Map<string, Placement[]>();
+    for (const p of here) byName.set(p.name, [...(byName.get(p.name) ?? []), p]);
+    for (const [name, same] of byName) {
+      if (same.length < 2) continue;
+      for (const p of same) {
+        const owner = members.find((m) => m.id === p.ownerId);
+        const slug = owner ? firstName(owner.name) : "";
+        if (!slug || name.split("-").includes(slug)) continue;
+        const to = `${name}-${slug}`.slice(0, 100);
+        plan.renames.push({ channelId: p.channelId, from: name, to });
+        p.name = to;
+      }
+    }
+  }
+
+  // 4. Every life area gets at least one channel, and HQ gets the bot's own channels.
+  const has = (section: Section) => live().some((p) => p.section === section) || plan.creates.some((c) => c.section === section);
+  const named = (n: string) => channels.some((c) => c.name.toLowerCase() === n);
+  if (!live().some((p) => p.section === "hq" && isInboxLike(p.name))) {
+    plan.creates.push({ name: "inbox", section: "hq", collection: null, mode: "full", topic: "Drop anything here. I'll sort it." });
+  }
+  if (!named("today")) plan.creates.push({ name: "today", section: "hq", collection: null, mode: "full", topic: "Your daily check-ins, reminders and the Sunday review." });
+  if (!named("ask")) plan.creates.push({ name: "ask", section: "hq", collection: null, mode: "full", topic: "Ask me anything about what you've saved." });
+  for (const a of AREAS) {
+    if (a.key === "hq" || has(a.key)) continue;
+    plan.creates.push({ name: a.starter.name, section: a.key, collection: a.starter.collection, mode: "full", topic: a.starter.topic });
+  }
+  for (const m of members) {
+    const section: Section = `private:${m.id}`;
+    if (has(section)) continue;
+    const slug = firstName(m.name) || "me";
+    plan.creates.push({ name: `${slug}-journal`, section, collection: "journal", mode: "save", topic: `Only ${m.name} and the bot can see this. Saved, never sent to the AI.` });
+  }
+
+  // 5. Categories left with nothing in them are removed.
+  const staying = new Set(
+    channels.filter((c) => !movable.includes(c) || plan.unsure.some((u) => u.channelId === c.id)).map((c) => c.parentId),
+  );
+  for (const p of plan.placements) {
+    const ch = byId.get(p.channelId)!;
+    const moved = plan.moves.some((m) => m.channelId === p.channelId) || plan.archives.some((a) => a.channelId === p.channelId);
+    if (!moved) staying.add(ch.parentId);
+  }
+  const used = new Set<Section>([...plan.placements.map((p) => p.section), ...plan.creates.map((c) => c.section)]);
+  for (const cat of categories) {
+    const s = catSection.get(cat.id);
+    if (staying.has(cat.id) || (s && used.has(s))) continue;
+    plan.removeCategories.push({ id: cat.id, name: cat.name });
+  }
+
+  plan.order = [
+    ...AREAS.map((a) => a.key).filter((k) => used.has(k)),
+    ...members.map((m) => `private:${m.id}` as Section).filter((k) => used.has(k)),
+    ...(used.has("archive") ? (["archive"] as Section[]) : []),
+  ];
+  return plan;
+}
+
+export function planIsEmpty(p: GardenPlan): boolean {
+  return !p.moves.length && !p.renames.length && !p.creates.length && !p.archives.length && !p.removeCategories.length;
+}
+
+/** A one-line count of what a plan would do, for the monthly nudge. */
+export function planSummary(p: GardenPlan): string {
+  const parts = [
+    p.moves.filter((m) => m.why === "sort").length && `${p.moves.filter((m) => m.why === "sort").length} to sort into areas`,
+    p.moves.filter((m) => m.why === "revive").length && `${p.moves.filter((m) => m.why === "revive").length} back from the archive`,
+    p.archives.length && `${p.archives.length} quiet to archive`,
+    p.creates.length && `${p.creates.length} to add`,
+    p.renames.length && `${p.renames.length} to rename`,
+  ].filter(Boolean);
+  return parts.join(", ");
+}
+
+/** The preview people approve. Fits in one Discord message. */
+export function renderGarden(p: GardenPlan, members: Member[], channelNames: Map<string, string>): string {
+  if (planIsEmpty(p)) return "🌿 The server is already in good shape. Nothing to change.";
+  const lines = [
+    "🌱 **Here's how I'd organize the server.**",
+    "Nothing gets deleted. Who can see each channel stays exactly the same. One tap undoes it.",
+    "",
+  ];
+  const renamed = new Map(p.renames.map((r) => [r.channelId, r.to]));
+  for (const section of p.order) {
+    if (section === "archive") continue;
+    const items: string[] = [];
+    for (const pl of p.placements.filter((x) => x.section === section)) {
+      const old = channelNames.get(pl.channelId) ?? pl.name;
+      const move = p.moves.find((m) => m.channelId === pl.channelId);
+      const mark = move?.why === "revive" ? " ♻️" : move ? " ↪" : "";
+      items.push(renamed.has(pl.channelId) ? `#${old} → #${renamed.get(pl.channelId)}${mark}` : `#${old}${mark}`);
+    }
+    for (const c of p.creates.filter((x) => x.section === section)) items.push(`➕#${c.name}${c.mode === "save" ? " 🔐" : ""}`);
+    if (items.length) lines.push(`**${sectionCategoryName(section, members)}**: ${items.join(", ")}`);
+  }
+  if (p.archives.length) {
+    lines.push(
+      "",
+      `**${ARCHIVE}** (quiet, still there if you need them): ${p.archives
+        .map((a) => `#${channelNames.get(a.channelId) ?? a.name}${a.quietDays === null ? " (empty)" : ` (${a.quietDays}d)`}`)
+        .join(", ")}`,
+    );
+  }
+  if (p.unsure.length) lines.push(`**Leaving where they are** (not sure where they go): ${p.unsure.map((u) => `#${u.name}`).join(", ")}`);
+  if (p.removeCategories.length) lines.push(`**Empty categories to remove**: ${p.removeCategories.map((c) => c.name).join(", ")}`);
+  lines.push("", "↪ moves · ♻️ back from the archive · ➕ new · 🔐 private and never sent to the AI");
+  const text = lines.join("\n");
+  return text.length <= 1990 ? text : `${text.slice(0, 1970)}\n…`;
+}
+
+// ───────────────────────── AI help for channels the rules can't place ─────────────────────────
+
+export const GUESS_SCHEMA = {
+  type: "object",
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { id: { type: "string" }, collection: { type: "string", enum: [...COLLECTIONS.map((c) => c.key), "unknown"] } },
+        required: ["id", "collection"],
+      },
+    },
+  },
+  required: ["items"],
+};
+
+/** Ask the AI where unplaced channels belong. Only channel and category names are sent, never messages. */
+export async function guessCollections(brain: Brain, unplaced: { id: string; name: string; category: string | null }[]): Promise<Map<string, string>> {
+  if (unplaced.length === 0) return new Map();
+  const buckets = COLLECTIONS.map((c) => `- ${c.key}: ${c.hint}`).join("\n");
+  const list = unplaced.map((u) => JSON.stringify({ id: u.id, channel: u.name, category: u.category ?? undefined })).join("\n");
+  const text = await brain.generate({
+    tier: "fast",
+    background: true,
+    input: `Each line is a Discord channel in a personal life-organizing server. Pick the bucket each channel most likely holds, or "unknown" if you can't tell from the name.\n\nBuckets:\n${buckets}\n\nChannels:\n${list}`,
+    json: GUESS_SCHEMA,
+  });
+  const { items } = parseJson<{ items: { id: string; collection: string }[] }>(text);
+  return new Map(items.filter((i) => collectionOf(i.collection)).map((i) => [i.id, i.collection]));
+}
+
+// ───────────────────────── reading the live server ─────────────────────────
+
+/** Snowflake ids carry their creation time. */
+export function snowflakeTime(id: string | null | undefined): number | null {
+  if (!id) return null;
+  try {
+    return Number((BigInt(id) >> 22n) + 1420070400000n);
+  } catch {
+    return null;
+  }
+}
+
+function kindOf(ch: GuildBasedChannel): GChannel["kind"] {
+  if (ch.type === ChannelType.GuildText || ch.type === ChannelType.GuildAnnouncement) return "text";
+  if (ch.type === ChannelType.GuildForum || ch.type === ChannelType.GuildMedia) return "forum";
+  if (ch.type === ChannelType.GuildVoice || ch.type === ChannelType.GuildStageVoice) return "voice";
+  return "other";
+}
+
+/** The server as the planner sees it. */
+export async function readServer(guild: Guild, modes: Map<string, ChannelMode>): Promise<{ channels: GChannel[]; categories: GCategory[]; members: Member[] }> {
+  const all = await guild.channels.fetch();
+  const threads = await guild.channels.fetchActiveThreads().catch(() => null);
+  const members = [...guild.members.cache.values()].filter((m) => !m.user.bot);
+  const categories: GCategory[] = [];
+  const channels: GChannel[] = [];
+  for (const ch of all.values()) {
+    if (!ch) continue;
+    if (ch.type === ChannelType.GuildCategory) {
+      categories.push({ id: ch.id, name: ch.name, position: ch.position });
+      continue;
+    }
+    let last = "lastMessageId" in ch ? snowflakeTime(ch.lastMessageId as string | null) : null;
+    const seen = (t: number | null) => {
+      if (t && (!last || t > last)) last = t;
+    };
+    for (const t of threads?.threads.values() ?? []) if (t.parentId === ch.id) seen(snowflakeTime(t.lastMessageId) ?? snowflakeTime(t.id));
+    if (ch.type === ChannelType.GuildForum || ch.type === ChannelType.GuildMedia) {
+      // Forum posts close themselves after a few quiet days, so look at the recently closed ones too.
+      const closed = await ch.threads.fetchArchived({ limit: 5 }).catch(() => null);
+      for (const t of closed?.threads.values() ?? []) seen(snowflakeTime(t.lastMessageId) ?? t.archiveTimestamp ?? snowflakeTime(t.id));
+    }
+    const viewers = members.filter((m) => ch.permissionsFor(m)?.has(PermissionFlagsBits.ViewChannel));
+    channels.push({
+      id: ch.id,
+      name: ch.name,
+      kind: kindOf(ch),
+      parentId: ch.parentId,
+      position: ch.position,
+      createdAt: ch.createdTimestamp,
+      lastActivity: last,
+      mode: modes.get(ch.id) ?? null,
+      privateTo: viewers.length === 1 && members.length > 1 ? viewers[0]!.id : null,
+      pinned: ch.id === guild.rulesChannelId || ch.id === guild.publicUpdatesChannelId,
+    });
+  }
+  return { channels, categories, members: members.map((m) => ({ id: m.id, name: m.displayName })) };
+}
+
+// ───────────────────────── applying and undoing ─────────────────────────
+
+interface SavedOverwrite {
+  id: string;
+  type: number;
+  allow: string;
+  deny: string;
+}
+
+interface SavedChannel {
+  id: string;
+  name: string;
+  parentId: string | null;
+  position: number;
+  overwrites: SavedOverwrite[];
+}
+
+export interface Snapshot {
+  categories: SavedChannel[];
+  channels: SavedChannel[];
+  created: { categories: string[]; channels: string[] };
+}
+
+function saveOverwrites(ch: GuildChannel): SavedOverwrite[] {
+  return [...ch.permissionOverwrites.cache.values()]
+    .map((o) => ({ id: o.id, type: o.type, allow: o.allow.bitfield.toString(), deny: o.deny.bitfield.toString() }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function restoreOverwrites(list: SavedOverwrite[]): OverwriteResolvable[] {
+  return list.map((o) => ({ id: o.id, type: o.type as OverwriteType, allow: BigInt(o.allow), deny: BigInt(o.deny) }));
+}
+
+export function takeSnapshot(guild: Guild): Snapshot {
+  const categories: SavedChannel[] = [];
+  const channels: SavedChannel[] = [];
+  for (const ch of guild.channels.cache.values()) {
+    if (ch.isThread()) continue;
+    const saved = { id: ch.id, name: ch.name, parentId: ch.parentId, position: ch.position, overwrites: saveOverwrites(ch) };
+    (ch.type === ChannelType.GuildCategory ? categories : channels).push(saved);
+  }
+  return { categories, channels, created: { categories: [], channels: [] } };
+}
+
+/** Move a channel without touching who can see it. */
+async function moveKeepingAccess(ch: GuildChannel, parentId: string | null): Promise<void> {
+  const before = saveOverwrites(ch);
+  await ch.setParent(parentId, { lockPermissions: false, reason: "Commonplace gardener" });
+  if (JSON.stringify(saveOverwrites(ch)) !== JSON.stringify(before)) {
+    await ch.permissionOverwrites.set(restoreOverwrites(before), "Commonplace gardener: keep access the same");
+  }
+}
+
+export interface ApplyResult {
+  snapshot: Snapshot;
+  created: { id: string; name: string; mode: ChannelMode; collection: string | null; section: Section }[];
+  moved: number;
+  archived: number;
+  errors: string[];
+}
+
+/** Carry out a plan. Take (and save) a snapshot first so it can be undone; new channels are added to it as they're made. */
+export async function applyGarden(guild: Guild, plan: GardenPlan, members: Member[], opts: { archive: boolean }, snapshot: Snapshot): Promise<ApplyResult> {
+  await guild.channels.fetch();
+  const result: ApplyResult = { snapshot, created: [], moved: 0, archived: 0, errors: [] };
+  const me = guild.members.me!;
+  const catFor = new Map<Section, string>();
+
+  const ensureCategory = async (section: Section): Promise<string> => {
+    const known = catFor.get(section);
+    if (known) return known;
+    const name = sectionCategoryName(section, members);
+    let cat = guild.channels.cache.find((c): c is CategoryChannel => c.type === ChannelType.GuildCategory && letters(c.name) === letters(name));
+    if (!cat) {
+      const owner = section.startsWith("private:") ? section.slice(8) : null;
+      cat = await guild.channels.create({
+        name,
+        type: ChannelType.GuildCategory,
+        reason: "Commonplace gardener",
+        permissionOverwrites: owner
+          ? [
+              { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+              { id: owner, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] },
+              { id: me.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] },
+            ]
+          : undefined,
+      });
+      snapshot.created.categories.push(cat.id);
+    }
+    catFor.set(section, cat.id);
+    return cat.id;
+  };
+
+  const step = async (what: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (err) {
+      result.errors.push(`${what}: ${(err as Error).message}`);
+    }
+  };
+
+  for (const m of plan.moves) {
+    await step(`move #${m.name}`, async () => {
+      const ch = guild.channels.cache.get(m.channelId) as GuildChannel | undefined;
+      if (!ch) return;
+      await moveKeepingAccess(ch, await ensureCategory(m.to));
+      result.moved++;
+    });
+  }
+  for (const r of plan.renames) {
+    await step(`rename #${r.from}`, async () => {
+      const ch = guild.channels.cache.get(r.channelId) as GuildChannel | undefined;
+      await ch?.setName(r.to, "Commonplace gardener");
+    });
+  }
+  for (const c of plan.creates) {
+    await step(`create #${c.name}`, async () => {
+      const parent = await ensureCategory(c.section);
+      const ch = await guild.channels.create({ name: c.name, type: ChannelType.GuildText, parent, topic: c.topic, reason: "Commonplace gardener" });
+      if (c.section.startsWith("private:")) await ch.lockPermissions(); // match the private category exactly
+      snapshot.created.channels.push(ch.id);
+      result.created.push({ id: ch.id, name: ch.name, mode: c.mode, collection: c.collection, section: c.section });
+    });
+  }
+  for (const a of plan.archives) {
+    // Not archiving? Then the quiet channel still gets sorted into its area.
+    await step(`${opts.archive ? "archive" : "move"} #${a.name}`, async () => {
+      const ch = guild.channels.cache.get(a.channelId) as GuildChannel | undefined;
+      if (!ch) return;
+      await moveKeepingAccess(ch, await ensureCategory(opts.archive ? "archive" : a.section));
+      if (opts.archive) result.archived++;
+      else result.moved++;
+    });
+  }
+  for (const cat of plan.removeCategories) {
+    await step(`remove ${cat.name}`, async () => {
+      const ch = guild.channels.cache.get(cat.id);
+      const children = guild.channels.cache.filter((c) => c.parentId === cat.id);
+      if (ch && children.size === 0) await ch.delete("Commonplace gardener: empty");
+    });
+  }
+
+  // Put the areas in order, and channels within each area in a sensible order.
+  await step("order categories", async () => {
+    const order = plan.order.filter((s) => s !== "archive" || opts.archive);
+    const ids = await Promise.all(order.map((s) => ensureCategory(s)));
+    const others = guild.channels.cache.filter((c) => c.type === ChannelType.GuildCategory && !ids.includes(c.id)).map((c) => c.id);
+    const archiveId = catFor.get("archive");
+    const all = [...ids.filter((id) => id !== archiveId), ...others, ...(archiveId ? [archiveId] : [])];
+    await guild.channels.setPositions(all.map((id, position) => ({ channel: id, position })));
+  });
+  await step("order channels", async () => {
+    const rank = (id: string, name: string) => {
+      const p = plan.placements.find((x) => x.channelId === id);
+      const coll = p?.collection ?? result.created.find((c) => c.id === id)?.collection ?? null;
+      if (isInboxLike(name)) return -3;
+      if (name === "today") return -2;
+      if (name === "ask") return -1;
+      const i = COLLECTIONS.findIndex((c) => c.key === coll);
+      return i === -1 ? 99 : i;
+    };
+    const positions: { channel: string; position: number }[] = [];
+    for (const id of catFor.values()) {
+      const kids = [...guild.channels.cache.filter((c) => c.parentId === id).values()].sort(
+        (a, b) => rank(a.id, a.name) - rank(b.id, b.name) || a.name.localeCompare(b.name),
+      );
+      kids.forEach((c, i) => positions.push({ channel: c.id, position: i }));
+    }
+    if (positions.length) await guild.channels.setPositions(positions);
+  });
+  return result;
+}
+
+/** Put the server back the way the snapshot saw it. New channels nobody used are removed; used ones are kept. */
+export async function undoGarden(guild: Guild, snap: Snapshot, isUnused: (channelId: string) => boolean): Promise<string[]> {
+  await guild.channels.fetch();
+  const errors: string[] = [];
+  const step = async (what: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (err) {
+      errors.push(`${what}: ${(err as Error).message}`);
+    }
+  };
+  // Categories that were removed come back with their old access.
+  const catId = new Map<string, string>();
+  for (const c of snap.categories) {
+    if (guild.channels.cache.has(c.id)) {
+      catId.set(c.id, c.id);
+      continue;
+    }
+    await step(`restore ${c.name}`, async () => {
+      const made = await guild.channels.create({ name: c.name, type: ChannelType.GuildCategory, permissionOverwrites: restoreOverwrites(c.overwrites), reason: "Commonplace undo" });
+      catId.set(c.id, made.id);
+    });
+  }
+  for (const c of snap.channels) {
+    const ch = guild.channels.cache.get(c.id) as GuildChannel | undefined;
+    if (!ch) continue;
+    const parent = c.parentId ? (catId.get(c.parentId) ?? null) : null;
+    await step(`restore #${c.name}`, async () => {
+      if (ch.parentId !== parent) await moveKeepingAccess(ch, parent);
+      if (ch.name !== c.name) await ch.setName(c.name, "Commonplace undo");
+      if (JSON.stringify(saveOverwrites(ch)) !== JSON.stringify(c.overwrites)) await ch.permissionOverwrites.set(restoreOverwrites(c.overwrites));
+    });
+  }
+  for (const id of snap.created.channels) {
+    const ch = guild.channels.cache.get(id);
+    if (!ch) continue;
+    await step(`remove #${ch.name}`, async () => {
+      if (isUnused(id)) await ch.delete("Commonplace undo");
+    });
+  }
+  for (const id of snap.created.categories) {
+    const cat = guild.channels.cache.get(id);
+    if (!cat) continue;
+    await step(`remove ${cat.name}`, async () => {
+      if (guild.channels.cache.filter((c) => c.parentId === id).size === 0) await cat.delete("Commonplace undo");
+    });
+  }
+  await step("order", async () => {
+    const positions = [...snap.categories, ...snap.channels]
+      .map((c) => ({ channel: catId.get(c.id) ?? c.id, position: c.position }))
+      .filter((p) => guild.channels.cache.has(p.channel));
+    await guild.channels.setPositions(positions);
+  });
+  return errors;
+}

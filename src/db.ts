@@ -67,6 +67,33 @@ export interface MetricPoint {
   at: number;
 }
 
+export interface StoredChannel {
+  id: string;
+  name: string;
+  mode: ChannelMode;
+  collection: string | null;
+  area: string | null;
+  owner_id: string | null;
+}
+
+export interface LifeUser {
+  guild_id: string;
+  user_id: string;
+  user_name: string;
+  /** Where check-ins go: the #today channel, a DM, or nowhere. */
+  digest: "today" | "dm" | "off";
+  start_day: string;
+}
+
+export interface Birthday {
+  key: string;
+  name: string;
+  month: number;
+  day: number;
+  added_by: string;
+  source_message_id: string | null;
+}
+
 export interface SearchHit {
   message_id: string;
   channel_id: string;
@@ -176,6 +203,46 @@ CREATE TABLE IF NOT EXISTS calendars (
   calendar_id TEXT NOT NULL,
   PRIMARY KEY (guild_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS life_users (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  digest TEXT NOT NULL DEFAULT 'today',
+  start_day TEXT NOT NULL,
+  PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS life_state (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  system_id TEXT NOT NULL,
+  is_on INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, user_id, system_id)
+);
+CREATE TABLE IF NOT EXISTS life_log (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  system_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  result TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, user_id, system_id, day)
+);
+CREATE TABLE IF NOT EXISTS people (
+  guild_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  month INTEGER NOT NULL,
+  day INTEGER NOT NULL,
+  added_by TEXT NOT NULL,
+  source_message_id TEXT,
+  PRIMARY KEY (guild_id, key)
+);
+CREATE TABLE IF NOT EXISTS layout_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  data TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
   message_id UNINDEXED,
   channel_id UNINDEXED,
@@ -192,6 +259,14 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Add columns that newer versions need to databases made by older ones. */
+  private migrate(): void {
+    const cols = new Set((this.db.prepare("PRAGMA table_info(channels)").all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has("area")) this.db.exec("ALTER TABLE channels ADD COLUMN area TEXT");
+    if (!cols.has("owner_id")) this.db.exec("ALTER TABLE channels ADD COLUMN owner_id TEXT");
   }
 
   // ---------- channels ----------
@@ -221,10 +296,23 @@ export class Store {
     this.db.prepare("UPDATE channels SET collection = ? WHERE id = ?").run(collection, id);
   }
 
-  channels(guildId: string): { id: string; name: string; mode: ChannelMode; collection: string | null }[] {
+  channels(guildId: string): StoredChannel[] {
     return this.db
-      .prepare("SELECT id, name, mode, collection FROM channels WHERE guild_id = ? ORDER BY name")
+      .prepare("SELECT id, name, mode, collection, area, owner_id FROM channels WHERE guild_id = ? ORDER BY name")
       .all(guildId) as any;
+  }
+
+  /** Where the gardener put a channel: its life area and (for personal channels) whose it is. */
+  setChannelPlace(id: string, area: string | null, ownerId: string | null): void {
+    this.db.prepare("UPDATE channels SET area = ?, owner_id = ? WHERE id = ?").run(area, ownerId, id);
+  }
+
+  /** Human messages saved per channel since a time. */
+  messageCountsSince(guildId: string, since: number): Map<string, number> {
+    const rows = this.db
+      .prepare("SELECT channel_id, COUNT(*) n FROM messages WHERE guild_id = ? AND created_at >= ? GROUP BY channel_id")
+      .all(guildId, since) as { channel_id: string; n: number }[];
+    return new Map(rows.map((r) => [r.channel_id, r.n]));
   }
 
   channelsWithMode(guildId: string, mode: ChannelMode): string[] {
@@ -624,5 +712,108 @@ export class Store {
       links: one("SELECT COUNT(*) n FROM links l JOIN messages m ON m.id = l.message_id WHERE m.guild_id = ? AND l.status = 'done'"),
       reminders: one("SELECT COUNT(*) n FROM reminders WHERE guild_id = ? AND status = 'pending'"),
     };
+  }
+
+  // ---------- life systems ----------
+
+  lifeUser(guildId: string, userId: string): LifeUser | null {
+    return (this.db.prepare("SELECT * FROM life_users WHERE guild_id = ? AND user_id = ?").get(guildId, userId) as unknown as LifeUser) ?? null;
+  }
+
+  lifeUsers(guildId: string): LifeUser[] {
+    return this.db.prepare("SELECT * FROM life_users WHERE guild_id = ? ORDER BY user_name").all(guildId) as unknown as LifeUser[];
+  }
+
+  allLifeUsers(): LifeUser[] {
+    return this.db.prepare("SELECT * FROM life_users").all() as unknown as LifeUser[];
+  }
+
+  setLifeUser(guildId: string, userId: string, userName: string, startDay: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO life_users (guild_id, user_id, user_name, start_day) VALUES (?, ?, ?, ?)
+         ON CONFLICT(guild_id, user_id) DO UPDATE SET user_name = excluded.user_name`,
+      )
+      .run(guildId, userId, userName, startDay);
+  }
+
+  setLifeDigest(guildId: string, userId: string, digest: LifeUser["digest"]): void {
+    this.db.prepare("UPDATE life_users SET digest = ? WHERE guild_id = ? AND user_id = ?").run(digest, guildId, userId);
+  }
+
+  setSystemOn(guildId: string, userId: string, systemId: string, on: boolean): void {
+    this.db
+      .prepare(
+        `INSERT INTO life_state (guild_id, user_id, system_id, is_on) VALUES (?, ?, ?, ?)
+         ON CONFLICT(guild_id, user_id, system_id) DO UPDATE SET is_on = excluded.is_on`,
+      )
+      .run(guildId, userId, systemId, on ? 1 : 0);
+  }
+
+  /** Each system's on/off switch and the last day it was done or skipped. */
+  lifeStates(guildId: string, userId: string): Map<string, { on: boolean; lastHandled: string | null }> {
+    const on = this.db.prepare("SELECT system_id, is_on FROM life_state WHERE guild_id = ? AND user_id = ?").all(guildId, userId) as {
+      system_id: string;
+      is_on: number;
+    }[];
+    const last = this.db
+      .prepare("SELECT system_id, MAX(day) day FROM life_log WHERE guild_id = ? AND user_id = ? GROUP BY system_id")
+      .all(guildId, userId) as { system_id: string; day: string }[];
+    const lastBy = new Map(last.map((r) => [r.system_id, r.day]));
+    return new Map(on.map((r) => [r.system_id, { on: r.is_on === 1, lastHandled: lastBy.get(r.system_id) ?? null }]));
+  }
+
+  logSystem(guildId: string, userId: string, systemId: string, day: string, result: "done" | "skip"): void {
+    this.db
+      .prepare(
+        `INSERT INTO life_log (guild_id, user_id, system_id, day, result, at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(guild_id, user_id, system_id, day) DO UPDATE SET result = excluded.result, at = excluded.at`,
+      )
+      .run(guildId, userId, systemId, day, result, Date.now());
+  }
+
+  unlogSystem(guildId: string, userId: string, systemId: string, day: string): void {
+    this.db.prepare("DELETE FROM life_log WHERE guild_id = ? AND user_id = ? AND system_id = ? AND day = ?").run(guildId, userId, systemId, day);
+  }
+
+  lifeLogs(guildId: string, userId: string, sinceDay: string): { system_id: string; day: string; result: "done" | "skip" }[] {
+    return this.db
+      .prepare("SELECT system_id, day, result FROM life_log WHERE guild_id = ? AND user_id = ? AND day >= ? ORDER BY day")
+      .all(guildId, userId, sinceDay) as any;
+  }
+
+  // ---------- birthdays ----------
+
+  setBirthday(guildId: string, name: string, month: number, day: number, addedBy: string, sourceMessageId: string | null): void {
+    const key = name.trim().toLowerCase();
+    this.db
+      .prepare(
+        `INSERT INTO people (guild_id, key, name, month, day, added_by, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(guild_id, key) DO UPDATE SET name = excluded.name, month = excluded.month, day = excluded.day,
+           added_by = excluded.added_by, source_message_id = excluded.source_message_id`,
+      )
+      .run(guildId, key, name.trim(), month, day, addedBy, sourceMessageId);
+  }
+
+  birthdays(guildId: string): Birthday[] {
+    return this.db.prepare("SELECT key, name, month, day, added_by, source_message_id FROM people WHERE guild_id = ? ORDER BY month, day").all(guildId) as any;
+  }
+
+  // ---------- server layout snapshots (for undo) ----------
+
+  saveSnapshot(guildId: string, data: string): number {
+    return Number(this.db.prepare("INSERT INTO layout_snapshots (guild_id, at, data) VALUES (?, ?, ?)").run(guildId, Date.now(), data).lastInsertRowid);
+  }
+
+  updateSnapshot(id: number, data: string): void {
+    this.db.prepare("UPDATE layout_snapshots SET data = ? WHERE id = ?").run(data, id);
+  }
+
+  latestSnapshot(guildId: string): { id: number; at: number; data: string } | null {
+    return (this.db.prepare("SELECT id, at, data FROM layout_snapshots WHERE guild_id = ? ORDER BY id DESC LIMIT 1").get(guildId) as any) ?? null;
+  }
+
+  deleteSnapshot(id: number): void {
+    this.db.prepare("DELETE FROM layout_snapshots WHERE id = ?").run(id);
   }
 }

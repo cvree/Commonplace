@@ -8,14 +8,15 @@ Post anything (a thought, an Instagram reel, a YouTube link, a quote, a gift ide
 - **summarizes links** into plain-English takeaways with the source link
 - **remembers everything** and answers questions with jump links to the original messages
 - **plans with you**: reminders, Google Calendar, and a weekly review every Sunday with charts
-- **keeps your server organized**: it proposes, previews and builds a better structure
+- **organizes your life into 7 areas**: Body, Heart, Mind, People, Work, Money, Home. Your server is sorted to match, quiet channels are archived, and a monthly gardener keeps it tidy. Always previewed, always undoable.
+- **runs 52 life systems with you**: a morning and evening check-in with tap-to-check habits, one-time setups 2 at a time, weekly, monthly and yearly routines on their day, streaks, and a Sunday scorecard
 - **sees your photos and numbers**: skin selfies, screenshots, "slept 7h" become searchable and chartable
 - **works from the Gemini app**: "what did I save about retinol?" or "save this chat to my Discord"
 
 Built for a small household server (you, your partner, a couple of friends), with real privacy between members.
 
 > Status: **first version built.** Set it up with [`docs/SETUP.md`](docs/SETUP.md) (about 30 minutes, $0).
-> See [`docs/PLAN.md`](docs/PLAN.md) for what's built and what's next, and [`docs/RESEARCH.md`](docs/RESEARCH.md) for the tools and competitors it learned from.
+> See [`docs/LIFE.md`](docs/LIFE.md) for the life areas, the 52 systems and the gardener, [`docs/PLAN.md`](docs/PLAN.md) for what's built and what's next, and [`docs/RESEARCH.md`](docs/RESEARCH.md) for the tools and competitors it learned from.
 
 ## How it feels
 - Share a reel from your iPhone to **#inbox** → a minute later: 3 plain takeaways, the link, filed under 🎬.
@@ -23,6 +24,8 @@ Built for a small household server (you, your partner, a couple of friends), wit
 - "remind me to call grandma Sunday 5pm" → ⏰, pinged Sunday with Done / +1 hour / Tomorrow.
 - "what was that retinol thing?" in **#ask** → a short answer with links to the original messages.
 - "skin 6/10" → 📈, and a trend chart lands in the Sunday review.
+- 8:00 → "☀️ Morning, Sam": 💧 Water · 🏃 Workout · 🛡️ Focus. Tap what you did. Sunday's review: "🔥 Hydration 12d".
+- "Mom's birthday is March 3" → a ping on Feb 24 with the gift ideas you saved for her.
 - In the Gemini app: "save a summary of this chat to my Discord" → it shows up in #inbox, already sorted.
 
 ## Privacy
@@ -35,7 +38,7 @@ TypeScript · discord.js · Gemini API (Google AI Pro credits) · MCP connector 
 ```bash
 npm install
 cp .env.example .env   # add your tokens
-npm test        # 38 tests, no keys needed
+npm test        # 63 tests, no keys needed
 npm run eval    # how well it sorts, using your Gemini key
 npm run dev
 ```

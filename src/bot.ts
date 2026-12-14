@@ -9,6 +9,8 @@ import {
   GatewayIntentBits,
   Partials,
   PermissionFlagsBits,
+  type AutocompleteInteraction,
+  type ButtonInteraction,
   type ChatInputCommandInteraction,
   type Guild,
   type GuildBasedChannel,
@@ -22,13 +24,29 @@ import type { Config } from "./config.js";
 import type { Brain } from "./brain/brain.js";
 import { QuotaError } from "./brain/limiter.js";
 import { CHANNEL_MODES, type ChannelMode, type StoredMessage, type Store } from "./db.js";
-import { collection, collectionForChannel, defaultModeFor, emojiFor, isInboxLike } from "./collections.js";
+import { areaOfCollection, collection, collectionForChannel, defaultModeFor, emojiFor, isInboxLike } from "./collections.js";
 import { triage, planFor, type TriageInput, type TriageItem } from "./triage.js";
 import { extractUrls, platformOf, renderSummary, summarizeLink, worthSummarizing } from "./links.js";
 import { answerQuestion, jumpLink, searchQuery, splitByAudience } from "./answer.js";
 import { renderList } from "./lists.js";
 import { weeklyReview } from "./review.js";
-import { buildLayout, planLayout, renderPlan } from "./setup.js";
+import {
+  applyGarden,
+  guessCollections,
+  planGarden,
+  planIsEmpty,
+  planSummary,
+  readServer,
+  renderGarden,
+  takeSnapshot,
+  undoGarden,
+  type GardenPlan,
+  type Member,
+  type Snapshot,
+} from "./garden.js";
+import { SYSTEMS, findSystem, playbook, system } from "./life/systems.js";
+import { addDays, digestFor, scorecard, type Slot } from "./life/schedule.js";
+import { birthdayLabel, packingList, parseBirthday, renderBoard, renderDigest, startCard, systemLine, upcomingBirthdays, type DigestRecord } from "./life/ui.js";
 import { commandData } from "./commands.js";
 import { discordTime, localClock, nextRepeat, type Repeat } from "./time.js";
 import { describeImages, imageAttachments } from "./media.js";
@@ -106,6 +124,7 @@ export class Commonplace implements ConnectorBackend {
     setInterval(() => this.runLinkWorker().catch((e) => log("link worker error", e)), 60_000);
     setInterval(() => this.runBacklog().catch((e) => log("backlog error", e)), 10 * 60_000);
     setInterval(() => this.maybeWeeklyReview().catch((e) => log("review error", e)), 5 * 60_000);
+    setInterval(() => this.lifeTick().catch((e) => log("life systems error", e)), 60_000);
     void this.runBacklog();
   }
 
@@ -119,9 +138,11 @@ export class Commonplace implements ConnectorBackend {
     );
     for (const ch of all) {
       this.store.upsertChannel(ch.id, guild.id, ch.name, defaultModeFor(ch.name));
-      if (!this.store.channels(guild.id).find((c) => c.id === ch.id)?.collection) {
-        const coll = collectionForChannel(ch.name);
+      const known = this.store.channels(guild.id).find((c) => c.id === ch.id);
+      if (!known?.collection) {
+        const coll = collectionForChannel(ch.name) ?? (ch.isThread() && ch.parent ? collectionForChannel(ch.parent.name) : null);
         if (coll) this.store.setChannelCollection(ch.id, coll);
+        if (coll && !known?.area) this.store.setChannelPlace(ch.id, areaOfCollection(coll), known?.owner_id ?? null);
       }
     }
     log(`Synced ${guild.name}: ${all.length} channels. Backfilling history…`);
@@ -222,6 +243,7 @@ export class Commonplace implements ConnectorBackend {
       this.store.markFiled(m.id, 2);
       return this.answer(m, m.content);
     }
+    if (await this.quickReply(m)) return;
     this.enqueue(m.id); // @-mentions go through sorting too: "@bot remember…" files, "@bot what…" answers
   }
 
@@ -352,6 +374,10 @@ export class Commonplace implements ConnectorBackend {
     });
     this.store.markFiled(row.id, 1);
     if (item.metrics.length) this.store.saveMetrics(row, item.metrics);
+    if (item.birthday && item.group) {
+      const [month, day] = item.birthday.split("-").map(Number) as [number, number];
+      this.store.setBirthday(row.guild_id, item.group, month, day, row.author_id, row.id);
+    }
     for (const url of urls) this.store.addLink(row.id, url, platformOf(url));
 
     if (plan.reminder) {
@@ -385,12 +411,13 @@ export class Commonplace implements ConnectorBackend {
       await msg.reply({ content, components, allowedMentions: { repliedUser: false } });
     }
     await this.copyToHome(row, entry.collection);
+    await this.lifeHooks(msg, row, item, entry.collection).catch((e) => log("life hook error", e));
     if (urls.length) void this.runLinkWorker();
   }
 
   /** Post a small card in the collection's own channel when something was dropped somewhere general. */
   private async copyToHome(row: StoredMessage, coll: string): Promise<void> {
-    const home = this.homeChannel(row.guild_id, coll);
+    const home = this.homeChannel(row.guild_id, coll, row.author_id);
     if (!home || home === row.channel_id || !isInboxLike(this.channelName(row.channel_id))) return;
     if (!this.canShare(row.guild_id, row.channel_id, home)) return; // don't move private stuff somewhere more public
     const e = this.store.entry(row.id)!;
@@ -629,8 +656,18 @@ export class Commonplace implements ConnectorBackend {
   }
 
   private reminderChannel(guildId: string, sourceChannel: string): string {
-    const rem = this.store.channels(guildId).find((c) => c.name === "reminders");
-    return rem && this.canShare(guildId, sourceChannel, rem.id) ? rem.id : sourceChannel;
+    const rem = this.namedChannel(guildId, "reminders", "today");
+    return rem && this.canShare(guildId, sourceChannel, rem) ? rem : sourceChannel;
+  }
+
+  /** The first of these channel names that exists (and isn't switched off). */
+  private namedChannel(guildId: string, ...names: string[]): string | null {
+    const all = this.store.channels(guildId).filter((c) => c.mode !== "off");
+    for (const n of names) {
+      const hit = all.find((c) => c.name === n);
+      if (hit) return hit.id;
+    }
+    return null;
   }
 
   // ───────────────────────── weekly review ─────────────────────────
@@ -647,11 +684,7 @@ export class Commonplace implements ConnectorBackend {
   }
 
   private async postReview(guild: Guild, channelId?: string): Promise<void> {
-    const target =
-      channelId ??
-      this.store.channels(guild.id).find((c) => c.name === "weekly-review")?.id ??
-      this.store.channels(guild.id).find((c) => c.name === "ask")?.id ??
-      guild.systemChannelId;
+    const target = channelId ?? this.namedChannel(guild.id, "weekly-review", "today", "ask") ?? guild.systemChannelId;
     const ch = target ? this.client.channels.cache.get(target) : null;
     if (!ch?.isSendable() || !target) return;
     const allowed = this.audienceCanView(guild, target);
@@ -661,11 +694,14 @@ export class Commonplace implements ConnectorBackend {
     const text = await weeklyReview(this.brain, this.store, guild.id, full, upcoming, this.config.timezone, calendar);
     const chart = this.chartFile(guild.id, full, 30);
     await ch.send({ content: text, files: chart ? [chart] : [], allowedMentions: { parse: [] } });
+    const extra = this.lifeReviewText(guild, allowed);
+    if (extra) await ch.send({ content: extra, allowedMentions: { parse: [] } });
   }
 
   // ───────────────────────── slash commands + buttons ─────────────────────────
 
   private async onInteraction(i: Interaction): Promise<void> {
+    if (i.isAutocomplete()) return this.onAutocomplete(i);
     if (i.isButton()) {
       const [kind, action, arg] = i.customId.split(":");
       if (kind === "rem") {
@@ -693,21 +729,10 @@ export class Commonplace implements ConnectorBackend {
         } catch (err) {
           await i.reply({ content: (err as Error).message, ephemeral: true });
         }
-      } else if (kind === "setup") {
-        if (!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
-          return void i.reply({ content: "Only someone who can manage channels can do that.", ephemeral: true });
-        }
-        if (action === "cancel") return void i.update({ content: "No changes made.", components: [] });
-        await i.update({ content: "🔨 Building…", components: [] });
-        const guild = i.guild!;
-        const plan = this.layoutPlan(guild);
-        const created = await buildLayout(guild, plan, guild.members.me!);
-        for (const c of created) {
-          this.store.upsertChannel(c.id, guild.id, c.name, c.mode);
-          this.store.setChannelMode(c.id, c.mode);
-          this.store.setChannelCollection(c.id, c.collection);
-        }
-        await i.editReply(`✨ Done. Added ${created.length} channel${created.length === 1 ? "" : "s"}. Drop anything in <#${created.find((c) => c.name === "inbox")?.id ?? i.channelId}> and I'll take it from there.`);
+      } else if (kind === "life") {
+        await this.onLifeButton(i);
+      } else if (kind === "garden") {
+        await this.onGardenButton(i, action!);
       }
       return;
     }
@@ -721,21 +746,36 @@ export class Commonplace implements ConnectorBackend {
     }
   }
 
-  private layoutPlan(guild: Guild) {
-    const names = [...guild.channels.cache.values()].map((c) => c.name);
-    const members = this.humans(guild).map((m) => ({ id: m.id, name: m.displayName }));
-    return planLayout(names, members);
-  }
-
   private async runCommand(i: ChatInputCommandInteraction): Promise<void> {
     const guild = i.guild!;
     switch (i.commandName) {
-      case "setup": {
-        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder().setCustomId("setup:build").setLabel("Build it").setStyle(ButtonStyle.Primary),
-          new ButtonBuilder().setCustomId("setup:cancel").setLabel("Cancel").setStyle(ButtonStyle.Secondary),
-        );
-        await i.reply({ content: renderPlan(this.layoutPlan(guild)), components: [row] });
+      case "setup":
+      case "garden": {
+        if (i.commandName === "garden" && i.options.getSubcommand() === "undo") {
+          await i.deferReply();
+          await i.editReply(await this.undoLayout(guild));
+          return;
+        }
+        await i.deferReply({ ephemeral: true });
+        await i.editReply(await this.gardenPreview(guild));
+        return;
+      }
+      case "life":
+        return this.runLifeCommand(i);
+      case "birthday": {
+        const name = i.options.getString("name", true).trim().slice(0, 60);
+        const when = parseBirthday(i.options.getString("date", true));
+        if (!when) return void i.reply({ content: "I couldn't read that date. Try \"March 3\" or \"3/3\".", ephemeral: true });
+        this.store.setBirthday(guild.id, name, when.month, when.day, i.user.id, null);
+        await i.reply({ content: `🎂 Saved: ${name}, ${birthdayLabel(when)}. I'll remind you a week before and on the day.`, ephemeral: true });
+        return;
+      }
+      case "birthdays": {
+        const list = upcomingBirthdays(this.store.birthdays(guild.id), localClock(this.config.timezone).date, 366);
+        const text = list.length
+          ? list.map(({ b, inDays }) => `🎂 **${b.name}**: ${birthdayLabel(b)}${inDays === 0 ? " (today!)" : inDays <= 30 ? ` (in ${inDays} days)` : ""}`).join("\n")
+          : "No birthdays yet. Say \"Mom's birthday is March 3\" anywhere, or use `/birthday`.";
+        await i.reply({ content: text.slice(0, 1990), ephemeral: true });
         return;
       }
       case "mode": {
@@ -825,6 +865,433 @@ export class Commonplace implements ConnectorBackend {
         return;
       }
     }
+  }
+
+  // ───────────────────────── life systems ─────────────────────────
+
+  private today(): string {
+    return localClock(this.config.timezone).date;
+  }
+
+  /** Packing-list shortcuts. No AI needed. */
+  private async quickReply(m: Message): Promise<boolean> {
+    const text = m.content.trim();
+    if (/^packing list\??$/i.test(text)) {
+      this.store.markFiled(m.id, 2);
+      await m.reply({ content: packingList(this.packingExtras(m.guildId!, m.author.id)), allowedMentions: { repliedUser: false } });
+      return true;
+    }
+    const add = text.match(/^pack(?:ing)?\s*:\s*(.{1,80})$/i);
+    if (add) {
+      this.store.markFiled(m.id, 2);
+      const item = add[1]!.trim();
+      const list = this.packingExtras(m.guildId!, m.author.id);
+      if (!list.some((x) => x.toLowerCase() === item.toLowerCase())) list.push(item);
+      this.store.setState(`packing:${m.guildId}:${m.author.id}`, JSON.stringify(list.slice(-40)));
+      await m.react("🧳").catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
+  private packingExtras(guildId: string, userId: string): string[] {
+    const raw = this.store.getState(`packing:${guildId}:${userId}`);
+    return raw ? (JSON.parse(raw) as string[]) : [];
+  }
+
+  /** What a freshly filed message means for its author's life systems. */
+  private async lifeHooks(msg: Message, row: StoredMessage, item: TriageItem, coll: string): Promise<void> {
+    if (!this.store.lifeUser(row.guild_id, row.author_id)) return;
+    const states = this.store.lifeStates(row.guild_id, row.author_id);
+    const on = (id: string) => states.get(id)?.on ?? false;
+    const today = this.today();
+
+    // Saving in a system's collection counts as doing it.
+    for (const s of SYSTEMS) {
+      if (on(s.id) && s.feeds?.includes(coll)) this.store.logSystem(row.guild_id, row.author_id, s.id, today, "done");
+    }
+
+    // Decision journal: check back in 3 months.
+    if (coll === "decisions" && on("decision-journal")) {
+      const title = this.store.entry(row.id)?.title ?? row.content.slice(0, 80);
+      this.store.addReminder({
+        guild_id: row.guild_id,
+        user_id: row.author_id,
+        channel_id: this.reminderChannel(row.guild_id, row.channel_id),
+        text: `⚖️ 3 months ago you decided: "${title}". How did it turn out?`,
+        due_at: Date.now() + 90 * DAY,
+        repeat: null,
+        source_message_id: row.id,
+      });
+      await msg.react("⏳").catch(() => {});
+    }
+
+    // A low mood gets your own lift-me-up songs back.
+    const mood = item.metrics.find((x) => /mood/.test(x.name));
+    const scale = mood ? (mood.unit.includes("5") ? 5 : mood.unit.includes("10") || mood.value > 5 ? 10 : 0) : 0;
+    if (mood && scale && mood.value / scale <= 0.4 && on("mood-playlist")) {
+      const guild = this.client.guilds.cache.get(row.guild_id)!;
+      const allowed = this.audienceCanView(guild, row.channel_id);
+      const songs = this.store
+        .entriesIn(row.guild_id, "mood", 300)
+        .filter((e) => allowed.has(e.channel_id) && this.store.message(e.message_id)?.author_id === row.author_id)
+        .filter((e) => this.store.linksFor(e.message_id).length > 0 || e.tags.some((t) => /song|music|playlist/.test(t)))
+        .sort(() => Math.random() - 0.5)
+        .slice(0, 5);
+      const content = songs.length
+        ? `🎶 For right now:\n${songs.map((e) => `• [${e.title}](<${jumpLink(row.guild_id, e.channel_id, e.message_id)}>)`).join("\n")}`
+        : "🎶 Rough one. Post a song that always lifts you and I'll keep it for days like this.";
+      await msg.reply({ content, allowedMentions: { repliedUser: false, parse: [] } });
+    }
+
+    // A trip gets the packing list.
+    if ((item.kind === "event" || item.kind === "reminder") && /\b(trip|flight|fly|flying|travel|vacation|hotel|airport|camping|getaway)\b/i.test(`${item.title} ${row.content}`) && on("packing-checklist")) {
+      await msg.reply({ content: packingList(this.packingExtras(row.guild_id, row.author_id)), allowedMentions: { repliedUser: false } });
+    }
+  }
+
+  /** Morning and evening check-ins, birthdays, and the monthly garden check. Runs every minute; each acts once a day. */
+  private async lifeTick(): Promise<void> {
+    const clock = localClock(this.config.timezone);
+    const slot: Slot | null = clock.hour === this.config.morningHour ? "morning" : clock.hour === this.config.eveningHour ? "evening" : null;
+    if (!slot) return;
+    for (const guild of this.client.guilds.cache.values()) {
+      const key = `life:${slot}:${guild.id}`;
+      if (this.store.getState(key) === clock.date) continue;
+      this.store.setState(key, clock.date);
+      for (const u of this.store.lifeUsers(guild.id)) {
+        await this.postDigest(guild, u.user_id, slot, clock.date).catch((e) => log(`check-in for ${u.user_name} failed:`, e));
+      }
+      if (slot === "morning") {
+        await this.birthdayCheck(guild, clock.date).catch((e) => log("birthday check error", e));
+        if (clock.date.endsWith("-01")) await this.gardenNudge(guild).catch((e) => log("garden nudge error", e));
+      }
+    }
+  }
+
+  private async postDigest(guild: Guild, userId: string, slot: Slot, day: string): Promise<void> {
+    const u = this.store.lifeUser(guild.id, userId);
+    const member = guild.members.cache.get(userId);
+    if (!u || u.digest === "off" || !member) return;
+    const d = digestFor(slot, this.store.lifeStates(guild.id, userId), day, u.start_day);
+    if (!d.habits.length && !d.due.length && !d.setup.length) return;
+    const todayId = u.digest === "today" ? this.namedChannel(guild.id, "today") : null;
+    const todayCh = todayId ? this.client.channels.cache.get(todayId) : null;
+    const rec: DigestRecord = {
+      guild: guild.id,
+      uid: userId,
+      mention: Boolean(todayCh?.isSendable()),
+      name: member.displayName,
+      day,
+      slot,
+      habits: d.habits.map((s) => s.id),
+      due: d.due.map((s) => s.id),
+      setup: d.setup.map((s) => s.id),
+    };
+    const view = renderDigest(rec, new Set(), new Set());
+    const sent = todayCh?.isSendable()
+      ? await todayCh.send({ ...view, allowedMentions: { users: [userId] } })
+      : await member.send(view).catch(() => null);
+    if (sent) this.store.setState(`digest:${sent.id}`, JSON.stringify(rec));
+  }
+
+  private digestView(rec: DigestRecord) {
+    const logs = this.store.lifeLogs(rec.guild, rec.uid, rec.day).filter((l) => l.day === rec.day);
+    const done = new Set(logs.filter((l) => l.result === "done").map((l) => l.system_id));
+    const skipped = new Set(logs.filter((l) => l.result === "skip").map((l) => l.system_id));
+    return renderDigest(rec, done, skipped);
+  }
+
+  /** Turn someone's systems on: all 52, or the 12 basics. */
+  private startLife(guild: Guild, member: GuildMember, which: "all" | "basic"): string {
+    const fresh = !this.store.lifeUser(guild.id, member.id);
+    this.store.setLifeUser(guild.id, member.id, member.displayName, this.today());
+    for (const s of SYSTEMS) this.store.setSystemOn(guild.id, member.id, s.id, which === "all" || Boolean(s.basic));
+    const n = which === "all" ? 52 : SYSTEMS.filter((s) => s.basic).length;
+    const where = this.namedChannel(guild.id, "today");
+    return `${fresh ? "🚀" : "🔁"} ${n} systems on. Check-ins come at ${this.config.morningHour}:00 and ${this.config.eveningHour}:00${where ? ` in <#${where}>` : " by DM"}. Here's your first one.`;
+  }
+
+  private async onLifeButton(i: ButtonInteraction): Promise<void> {
+    const [, action, a, b, c] = i.customId.split(":");
+    if (action === "start") {
+      if (!i.guild) return;
+      const member = await i.guild.members.fetch(i.user.id);
+      await i.reply({ content: this.startLife(i.guild, member, a === "all" ? "all" : "basic"), ephemeral: true });
+      const clock = localClock(this.config.timezone);
+      await this.postDigest(i.guild, i.user.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date);
+      return;
+    }
+    if (i.user.id !== a) return void i.reply({ content: "That check-in is someone else's. Tap your own 🙂", ephemeral: true });
+    const raw = this.store.getState(`digest:${i.message.id}`);
+    const rec = raw ? (JSON.parse(raw) as DigestRecord) : null;
+    const guildId = rec?.guild ?? i.guildId;
+    if (!guildId) return void i.reply({ content: "That check-in has expired.", ephemeral: true });
+
+    if (action === "b") return void i.reply({ embeds: [this.boardEmbed(guildId, i.user.id)], ephemeral: true });
+    if (action === "h") {
+      const ids = rec ? [...rec.habits, ...rec.due, ...rec.setup] : [];
+      const full = ids.map((id) => playbook(system(id)!)).join("\n\n");
+      const text = full.length <= 1990 ? full : `${ids.map((id) => systemLine(system(id)!)).join("\n")}\n\nFor the steps, use \`/life system\`.`;
+      return void i.reply({ content: text || "Nothing in this check-in.", ephemeral: true });
+    }
+    if (!rec || (action !== "d" && action !== "s")) return void i.reply({ content: "That check-in has expired.", ephemeral: true });
+    const day = c ?? rec.day;
+    const already = this.store.lifeLogs(guildId, i.user.id, day).find((l) => l.day === day && l.system_id === b);
+    if (action === "d" && already?.result === "done") this.store.unlogSystem(guildId, i.user.id, b!, day);
+    else this.store.logSystem(guildId, i.user.id, b!, day, action === "d" ? "done" : "skip");
+    await i.update(this.digestView(rec));
+  }
+
+  private boardEmbed(guildId: string, userId: string) {
+    const u = this.store.lifeUser(guildId, userId);
+    const today = this.today();
+    const doneDays = new Map<string, Set<string>>();
+    for (const l of this.store.lifeLogs(guildId, userId, addDays(today, -400))) {
+      if (l.result === "done") doneDays.set(l.system_id, (doneDays.get(l.system_id) ?? new Set()).add(l.day));
+    }
+    const name = u?.user_name ?? "Your";
+    return renderBoard(name, this.store.lifeStates(guildId, userId), doneDays, today, u?.start_day ?? today);
+  }
+
+  private async runLifeCommand(i: ChatInputCommandInteraction): Promise<void> {
+    const guild = i.guild!;
+    const sub = i.options.getSubcommand();
+    const member = await guild.members.fetch(i.user.id);
+    if (sub === "start") {
+      const which = i.options.getString("which") === "basic" ? "basic" : "all";
+      await i.reply({ content: this.startLife(guild, member, which), ephemeral: true });
+      const clock = localClock(this.config.timezone);
+      await this.postDigest(guild, i.user.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date);
+      return;
+    }
+    const user = this.store.lifeUser(guild.id, i.user.id);
+    if (sub === "system") {
+      const s = findSystem(i.options.getString("name", true));
+      if (!s) return void i.reply({ content: "I don't know that one. Try a number from 1 to 52.", ephemeral: true });
+      const on = this.store.lifeStates(guild.id, i.user.id).get(s.id)?.on;
+      return void i.reply({ content: `${playbook(s)}\n\n${on ? "🟢 On for you." : "⚪ Off for you. Turn it on with `/life on`."}`, ephemeral: true });
+    }
+    if (!user) return void i.reply({ content: "Start your systems first: `/life start` (or tap Start in #today).", ephemeral: true });
+    if (sub === "board") return void i.reply({ embeds: [this.boardEmbed(guild.id, i.user.id)], ephemeral: true });
+    if (sub === "on" || sub === "off") {
+      const s = findSystem(i.options.getString("name", true));
+      if (!s) return void i.reply({ content: "I don't know that one. Try a number from 1 to 52.", ephemeral: true });
+      this.store.setSystemOn(guild.id, i.user.id, s.id, sub === "on");
+      return void i.reply({ content: `${s.emoji} ${s.name} is ${sub === "on" ? "on" : "off"}.`, ephemeral: true });
+    }
+    if (sub === "checkins") {
+      const where = i.options.getString("where", true) as "today" | "dm" | "off";
+      this.store.setLifeDigest(guild.id, i.user.id, where);
+      const text = { today: "Check-ins will go in #today.", dm: "Check-ins will come by DM.", off: "Check-ins paused. Your systems and streaks are kept." }[where];
+      return void i.reply({ content: text, ephemeral: true });
+    }
+  }
+
+  private async onAutocomplete(i: AutocompleteInteraction): Promise<void> {
+    const q = String(i.options.getFocused()).toLowerCase();
+    const hits = SYSTEMS.filter((s) => !q || s.name.toLowerCase().includes(q) || String(s.n) === q).slice(0, 25);
+    await i.respond(hits.map((s) => ({ name: `${s.n}. ${s.name}`, value: s.id }))).catch(() => {});
+  }
+
+  /** Scorecards and upcoming birthdays for the Sunday review. */
+  private lifeReviewText(guild: Guild, allowed: Set<string>): string {
+    const today = this.today();
+    const lines: string[] = [];
+    for (const u of this.store.lifeUsers(guild.id)) {
+      lines.push(...scorecard(u.user_name, this.store.lifeStates(guild.id, u.user_id), this.store.lifeLogs(guild.id, u.user_id, addDays(today, -120)), today));
+    }
+    const soon = upcomingBirthdays(this.store.birthdays(guild.id), today, 30);
+    if (soon.length) {
+      lines.push("", "**🎂 Birthdays in the next 30 days**");
+      for (const { b, inDays } of soon) {
+        const ideas = this.giftIdeasFor(guild.id, b.key, allowed).length;
+        lines.push(`${b.name}: ${birthdayLabel(b)} (${inDays === 0 ? "today" : `in ${inDays} days`})${ideas ? ` · ${ideas} gift idea${ideas === 1 ? "" : "s"} saved` : " · no gift ideas yet"}`);
+      }
+    }
+    return lines.length ? `🧭 **Life systems**\n${lines.join("\n")}`.slice(0, 1990) : "";
+  }
+
+  private giftIdeasFor(guildId: string, personKey: string, allowed: Set<string>) {
+    const key = personKey.toLowerCase();
+    return this.store
+      .entriesIn(guildId, "gifts", 400)
+      .filter((e) => allowed.has(e.channel_id) && e.group_key && (e.group_key.toLowerCase().includes(key) || key.includes(e.group_key.toLowerCase())));
+  }
+
+  /** A week before and on the day, with the gift ideas you saved. */
+  private async birthdayCheck(guild: Guild, today: string): Promise<void> {
+    const target = this.namedChannel(guild.id, "reminders", "today");
+    const ch = target ? this.client.channels.cache.get(target) : null;
+    if (!target || !ch?.isSendable()) return;
+    const allowed = this.audienceCanView(guild, target);
+    for (const { b, inDays } of upcomingBirthdays(this.store.birthdays(guild.id), today, 7)) {
+      if (inDays !== 0 && inDays !== 7) continue;
+      if (this.store.lifeUser(guild.id, b.added_by) && !this.store.lifeStates(guild.id, b.added_by).get("birthday-reminders")?.on) continue;
+      const key = `bday:${guild.id}:${b.key}:${today}`;
+      if (this.store.getState(key)) continue;
+      this.store.setState(key, "1");
+      const ideas = this.giftIdeasFor(guild.id, b.key, allowed).slice(0, 8);
+      const list = ideas.map((e) => `• [${e.title}](<${jumpLink(guild.id, e.channel_id, e.message_id)}>)`).join("\n");
+      const content =
+        inDays === 0
+          ? `🎂 <@${b.added_by}> Today is **${b.name}**'s birthday! Send some love.`
+          : `🎂 <@${b.added_by}> **${b.name}**'s birthday is in a week (${birthdayLabel(b)}).\n${list ? `Gift ideas you saved:\n${list}` : `No gift ideas saved for ${b.name} yet. Post one and I'll file it.`}`;
+      await ch.send({ content: content.slice(0, 1990), allowedMentions: { users: [b.added_by] } });
+    }
+  }
+
+  // ───────────────────────── gardener ─────────────────────────
+
+  /** Plan a tidy-up. Channel names the rules can't place get one AI guess (names only, never messages). */
+  private async makePlan(guild: Guild): Promise<{ plan: GardenPlan; members: Member[]; names: Map<string, string> }> {
+    const modes = new Map(this.store.channels(guild.id).map((c) => [c.id, c.mode]));
+    const { channels, categories, members } = await readServer(guild, modes);
+    const catName = new Map(categories.map((c) => [c.id, c.name]));
+    const guesses = new Map<string, string>();
+    const unknown = [];
+    for (const ch of channels) {
+      if (ch.kind !== "text" && ch.kind !== "forum") continue;
+      const cached = this.store.getState(`guess:${ch.id}`);
+      if (cached) {
+        if (cached !== "?") guesses.set(ch.id, cached);
+        continue;
+      }
+      const parent = ch.parentId ? (catName.get(ch.parentId) ?? null) : null;
+      if (collectionForChannel(ch.name) || (parent && collectionForChannel(parent)) || isInboxLike(ch.name)) continue;
+      if (ch.mode === "save" || ch.mode === "off" || ch.privateTo) continue; // private names stay private
+      unknown.push({ id: ch.id, name: ch.name, category: parent });
+    }
+    if (unknown.length && this.brain.remaining("fast") > this.config.dailyReserve) {
+      try {
+        const got = await guessCollections(this.brain, unknown);
+        for (const u of unknown) {
+          this.store.setState(`guess:${u.id}`, got.get(u.id) ?? "?");
+          const g = got.get(u.id);
+          if (g) guesses.set(u.id, g);
+        }
+      } catch (err) {
+        log("couldn't guess channel areas:", (err as Error).message);
+      }
+    }
+    const plan = planGarden(channels, categories, members, { quietDays: this.config.quietDays, guesses });
+    return { plan, members, names: new Map(channels.map((c) => [c.id, c.name])) };
+  }
+
+  private async gardenPreview(guild: Guild): Promise<{ content: string; components: ActionRowBuilder<ButtonBuilder>[] }> {
+    const { plan, members, names } = await this.makePlan(guild);
+    const content = renderGarden(plan, members, names);
+    if (planIsEmpty(plan)) return { content, components: [] };
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId("garden:apply").setLabel("Do it").setEmoji("✨").setStyle(ButtonStyle.Primary),
+      ...(plan.archives.length
+        ? [new ButtonBuilder().setCustomId("garden:keep").setLabel("Do it, but don't archive").setStyle(ButtonStyle.Secondary)]
+        : []),
+      new ButtonBuilder().setCustomId("garden:cancel").setLabel("Cancel").setStyle(ButtonStyle.Secondary),
+    );
+    return { content, components: [row] };
+  }
+
+  private async onGardenButton(i: ButtonInteraction, action: string): Promise<void> {
+    if (!i.guild) return;
+    if (!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
+      return void i.reply({ content: "Only someone who can manage channels can do that.", ephemeral: true });
+    }
+    if (action === "cancel") return void i.update({ content: "No changes made.", components: [] });
+    if (action === "show") {
+      await i.deferReply({ ephemeral: true });
+      await i.editReply(await this.gardenPreview(i.guild));
+      return;
+    }
+    if (action === "undo") {
+      await i.deferReply();
+      await i.editReply(await this.undoLayout(i.guild));
+      return;
+    }
+    if (action !== "apply" && action !== "keep") return;
+    await i.update({ content: "🔨 Organizing… this takes a minute.", components: [] });
+    const summary = await this.organize(i.guild, action === "apply");
+    await i.editReply({ content: summary.split("\n")[0]! });
+    const undo = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId("garden:undo").setLabel("Undo").setEmoji("↩️").setStyle(ButtonStyle.Secondary),
+    );
+    const here = i.channel?.isSendable() ? i.channel : null;
+    await here?.send({ content: summary, components: [undo], allowedMentions: { parse: [] } });
+    // First tidy-up: invite everyone to start their life systems.
+    const today = this.namedChannel(i.guild.id, "today");
+    const todayCh = today ? this.client.channels.cache.get(today) : null;
+    if (todayCh?.isSendable() && !this.store.getState(`life:card:${i.guild.id}`)) {
+      this.store.setState(`life:card:${i.guild.id}`, "1");
+      await todayCh.send(startCard());
+    }
+  }
+
+  /** Apply the current plan, remembering the old layout first so it can be undone. */
+  private async organize(guild: Guild, archive: boolean): Promise<string> {
+    const { plan, members } = await this.makePlan(guild);
+    if (planIsEmpty(plan)) return "🌿 Nothing to change. The server is already in good shape.";
+    await guild.channels.fetch();
+    const snap: Snapshot = takeSnapshot(guild);
+    const snapId = this.store.saveSnapshot(guild.id, JSON.stringify(snap));
+    const result = await applyGarden(guild, plan, members, { archive }, snap);
+    this.store.updateSnapshot(snapId, JSON.stringify(snap));
+
+    // Remember where everything went, so filing prefers the right channel.
+    const archived = new Map(plan.archives.map((a) => [a.channelId, a.section]));
+    const areaFor = (section: string, coll: string | null) => (section.startsWith("private:") ? areaOfCollection(coll) : section);
+    for (const p of plan.placements) {
+      const section = archived.has(p.channelId) ? (archive ? "archive" : archived.get(p.channelId)!) : p.section;
+      this.store.setChannelPlace(p.channelId, areaFor(section, p.collection), p.ownerId);
+      if (p.collection) this.store.setChannelCollection(p.channelId, p.collection);
+    }
+    for (const r of plan.renames) this.store.upsertChannel(r.channelId, guild.id, r.to, defaultModeFor(r.to));
+    for (const c of result.created) {
+      this.store.upsertChannel(c.id, guild.id, c.name, c.mode);
+      this.store.setChannelMode(c.id, c.mode);
+      this.store.setChannelCollection(c.id, c.collection);
+      this.store.setChannelPlace(c.id, areaFor(c.section, c.collection), c.section.startsWith("private:") ? c.section.slice(8) : null);
+    }
+    const parts = [
+      result.moved && `moved ${result.moved}`,
+      result.archived && `archived ${result.archived}`,
+      result.created.length && `added ${result.created.length}`,
+      plan.renames.length && `renamed ${plan.renames.length}`,
+    ].filter(Boolean);
+    const lines = [`✨ Organized by life area: ${parts.join(", ") || "small tidy-ups"}. Who can see what didn't change.`];
+    if (result.errors.length) {
+      lines.push(`⚠️ ${result.errors.length} step${result.errors.length === 1 ? "" : "s"} didn't work (the bot may need the Manage Channels and Manage Roles permissions):`);
+      lines.push(...result.errors.slice(0, 5).map((e) => `• ${e}`));
+    }
+    return lines.join("\n").slice(0, 1990);
+  }
+
+  private async undoLayout(guild: Guild): Promise<string> {
+    const snap = this.store.latestSnapshot(guild.id);
+    if (!snap) return "Nothing to undo.";
+    const used = this.store.messageCountsSince(guild.id, 0);
+    const errors = await undoGarden(guild, JSON.parse(snap.data) as Snapshot, (id) => !used.get(id));
+    this.store.deleteSnapshot(snap.id);
+    await guild.channels.fetch();
+    for (const c of this.store.channels(guild.id)) {
+      const live = guild.channels.cache.get(c.id);
+      if (live) this.store.upsertChannel(c.id, guild.id, live.name, c.mode);
+      this.store.setChannelPlace(c.id, areaOfCollection(c.collection), null);
+    }
+    const when = new Date(snap.at).toISOString().slice(0, 10);
+    return `↩️ Put the server back the way it was on ${when}.${errors.length ? `\n⚠️ Some steps didn't work:\n${errors.slice(0, 5).map((e) => `• ${e}`).join("\n")}` : ""}`;
+  }
+
+  /** On the 1st of each month: if the gardener has ideas, say so (the preview is one tap away). */
+  private async gardenNudge(guild: Guild): Promise<void> {
+    const { plan } = await this.makePlan(guild);
+    if (planIsEmpty(plan)) return;
+    const target = this.namedChannel(guild.id, "today", "ask");
+    const ch = target ? this.client.channels.cache.get(target) : null;
+    if (!ch?.isSendable()) return;
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId("garden:show").setLabel("Show me").setEmoji("🌱").setStyle(ButtonStyle.Secondary),
+    );
+    await ch.send({ content: `🌱 **Monthly tidy-up.** I have ideas: ${planSummary(plan)}. Nothing changes until someone approves.`, components: [row] });
   }
 
   // ───────────────────────── calendar + charts ─────────────────────────
@@ -935,13 +1402,19 @@ export class Commonplace implements ConnectorBackend {
 
   // ───────────────────────── small helpers ─────────────────────────
 
+  /** A channel's name; threads and forum posts include their parent ("gifts › Mom"). */
   private channelName(id: string): string {
     const ch = this.client.channels.cache.get(id);
-    return ch && "name" in ch && ch.name ? ch.name : "unknown";
+    if (!ch || !("name" in ch) || !ch.name) return "unknown";
+    return ch.isThread() && ch.parent ? `${ch.parent.name} › ${ch.name}` : ch.name;
   }
 
-  private homeChannel(guildId: string, coll: string): string | null {
-    return this.store.channels(guildId).find((c) => c.collection === coll && c.mode === "full")?.id ?? null;
+  /** Where a collection lives. Prefers the author's own channel, then a shared one, and skips archived channels. */
+  private homeChannel(guildId: string, coll: string, authorId?: string): string | null {
+    const homes = this.store.channels(guildId).filter((c) => c.collection === coll && c.mode === "full");
+    const pick = (list: typeof homes) =>
+      list.find((c) => authorId && c.owner_id === authorId) ?? list.find((c) => !c.owner_id) ?? list[0];
+    return (pick(homes.filter((c) => c.area !== "archive")) ?? pick(homes))?.id ?? null;
   }
 
   private async fetchMessage(channelId: string, messageId: string): Promise<Message | null> {

@@ -33,6 +33,11 @@ export interface Config {
   dailyReserve: number;
   reviewDay: number; // 0 = Sunday
   reviewHour: number;
+  /** Hours (24h) for the morning and evening life-system check-ins. */
+  morningHour: number;
+  eveningHour: number;
+  /** Days without a message before the gardener calls a channel quiet. */
+  quietDays: number;
   ytDlpPath: string | null;
   ytDlpCookies: string | null;
   /** Google service account key file, for Google Calendar. */
@@ -60,6 +65,9 @@ export function loadConfig(): Config {
     dailyReserve: num("DAILY_RESERVE", 150),
     reviewDay: num("REVIEW_DAY", 0),
     reviewHour: num("REVIEW_HOUR", 18),
+    morningHour: num("MORNING_HOUR", 8),
+    eveningHour: num("EVENING_HOUR", 21),
+    quietDays: num("QUIET_DAYS", 60),
     ytDlpPath: process.env.YT_DLP_PATH || null,
     ytDlpCookies: process.env.YT_DLP_COOKIES || null,
     googleServiceAccountFile: process.env.GOOGLE_SERVICE_ACCOUNT_FILE || null,
