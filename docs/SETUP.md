@@ -67,7 +67,7 @@ Google gives everyone one small server for free, forever. You do need a card on 
    sudo apt-get update && sudo apt-get install -y git
    ```
    ```bash
-   git clone https://github.com/cvree/Dodo.git dodo && cd dodo
+   git clone https://github.com/cvree/Commonplace.git dodo && cd dodo
    ```
    ```bash
    bash deploy/install.sh

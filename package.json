@@ -16,13 +16,13 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cvree/Dodo.git"
+    "url": "git+https://github.com/cvree/Commonplace.git"
   },
   "license": "UNLICENSED",
   "bugs": {
-    "url": "https://github.com/cvree/Dodo/issues"
+    "url": "https://github.com/cvree/Commonplace/issues"
   },
-  "homepage": "https://github.com/cvree/Dodo#readme",
+  "homepage": "https://github.com/cvree/Commonplace#readme",
   "dependencies": {
     "@google/genai": "^3.9.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
