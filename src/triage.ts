@@ -42,6 +42,8 @@ export interface TriageItem {
   event_at: string;
   event_minutes: number;
   metrics: { name: string; value: number; unit: string }[];
+  /** "MM-DD" when the message says when someone's birthday is (group = the person). */
+  birthday?: string;
 }
 
 const COLLECTION_KEYS = [...COLLECTIONS.map((c) => c.key), "other", "none"];
@@ -67,6 +69,7 @@ export const TRIAGE_SCHEMA = {
           reminder_text: { type: "string", description: "What to say when the reminder fires, else empty" },
           event_at: { type: "string", description: "For events: ISO 8601 start time with offset, else empty" },
           event_minutes: { type: "integer", description: "For events: length in minutes (default 60), else 0" },
+          birthday: { type: "string", description: "MM-DD if the message says when someone's birthday is (put the person in group), else empty" },
           metrics: {
             type: "array",
             description: "Numbers worth charting over time, else empty",
@@ -81,7 +84,7 @@ export const TRIAGE_SCHEMA = {
             },
           },
         },
-        required: ["id", "kind", "collection", "title", "summary", "tags", "group", "for_bot", "remind_at", "repeat", "reminder_text", "event_at", "event_minutes", "metrics"],
+        required: ["id", "kind", "collection", "title", "summary", "tags", "group", "for_bot", "remind_at", "repeat", "reminder_text", "event_at", "event_minutes", "birthday", "metrics"],
       },
     },
   },
@@ -120,6 +123,9 @@ Rules:
 - Events: event_at = when it starts; remind_at = 1 hour before. event_minutes = how long (guess 60).
 - Metrics: pull out numbers someone would want to chart ("skin 6/10", "slept 7h", "mood 4/5", "2L water").
   Use the same name for the same thing every time. Skin check-ins with a rating → "skin score".
+- Spending: "groceries 84", "spent 40 on gas" → money, with a metric like "spending" in dollars.
+- Birthdays: "Mom's birthday is March 3" → people, group = the person, birthday = "03-03".
+- Moods: "mood 3/10" or "feeling low" → mood (with a "mood" metric if there's a number).
 - Only set for_bot when the message clearly asks the assistant (e.g. "what was that serum I saved?",
   "@bot", "remind me"). People talking to each other are NOT for_bot.
 - Titles: plain words, no emojis, no jargon.
@@ -154,6 +160,7 @@ function normalize(i: TriageItem): TriageItem {
     repeat: REPEATS.includes(i.repeat as Repeat) ? i.repeat : "",
     event_at: i.event_at ?? "",
     event_minutes: Number.isFinite(i.event_minutes) && i.event_minutes > 0 ? Math.min(i.event_minutes, 24 * 60) : 60,
+    birthday: /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(i.birthday ?? "") ? i.birthday : "",
     metrics: (i.metrics ?? [])
       .filter((m) => m && typeof m.value === "number" && Number.isFinite(m.value) && m.name)
       .map((m) => ({ name: m.name.toLowerCase().trim().slice(0, 40), value: m.value, unit: (m.unit ?? "").trim().slice(0, 12) }))

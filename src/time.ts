@@ -48,8 +48,8 @@ export function localClock(timeZone: string, at = new Date()): { hour: number; w
   return { hour: Number(p.hour), weekday: days.indexOf(p.weekday!), date: `${p.year}-${p.month}-${p.day}` };
 }
 
-export type Repeat = "daily" | "weekdays" | "weekly" | "monthly";
-export const REPEATS: Repeat[] = ["daily", "weekdays", "weekly", "monthly"];
+export type Repeat = "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
+export const REPEATS: Repeat[] = ["daily", "weekdays", "weekly", "monthly", "yearly"];
 
 /** Next time a repeating reminder should fire after `from`. */
 export function nextRepeat(from: number, repeat: Repeat): number {
@@ -66,6 +66,10 @@ export function nextRepeat(from: number, repeat: Repeat): number {
     }
     case "monthly": {
       d.setUTCMonth(d.getUTCMonth() + 1);
+      return d.getTime();
+    }
+    case "yearly": {
+      d.setUTCFullYear(d.getUTCFullYear() + 1);
       return d.getTime();
     }
   }

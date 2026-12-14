@@ -1,0 +1,147 @@
+# Life systems and the gardener
+
+Commonplace organizes your whole life, not just your saves. Everything lives in one of **seven life areas** plus two hubs, and **52 small systems** keep each area running. Most systems take a tap a day or a few minutes a season. The bot does the remembering.
+
+## The areas
+
+| Category | Chart name | What lives here | Starter channel |
+|---|---|---|---|
+| 🧭 HQ | (hub) | Drop things, check in, ask | #inbox, #today, #ask |
+| 🎯 Goals | (hub) | Where you're headed, the life you want | #goals |
+| 💪 Body | Physical Health | Sleep, food, movement, skin, checkups | #health |
+| 💛 Heart | Emotions | Moods, music that moves you, faith | #mood |
+| 🧠 Mind | Mind | Learning, quotes, reading, decisions | #learning |
+| 👥 People | Relationships | Birthdays, gifts, what people like, us | #people |
+| 💼 Work | Career | Jobs, school, projects, weekly wins | #projects |
+| 💵 Money | Money | Budget, bills, subscriptions, saving | #money |
+| 🏠 Home | Environment | Tidy spaces, wardrobe, packing, digital clutter | #home |
+| 🔒 *Name* | | Each person's private journal (save-only, never sent to the AI) | #*name*-journal |
+| 🗄️ Archive | | Quiet channels, still there and still searchable | |
+
+Every saved message is filed into a bucket (gifts, skin, meals, faith, wins, money…), and every bucket belongs to one area. Personal channels stay personal: when you and your partner each have a channel for the same thing, the bot files your posts in yours.
+
+## The gardener
+
+`/setup` (or `/garden plan`) shows how it would organize the server. **Nothing changes until you tap _Do it_.**
+
+- **Sorts** every channel into its area from its name (`skin-track` → Body, `prayers` → Heart, `vocab-words` → Mind). If the name doesn't say, it looks at the category name (`sam school s.26` → Work), then asks the AI using **only the channel's name**, never its messages. It doesn't ask about save-only or private channels.
+- **Archives** channels with no messages in 60 days (`QUIET_DAYS`) by moving them to 🗄️ Archive. It never deletes them. Every area keeps at least one channel. Prefer to keep them? Tap **Do it, but don't archive**.
+- **Brings back** an archived channel that gets used again.
+- **Fills gaps**: an area with no channel gets one starter channel, HQ gets #today and #ask, and each person gets a private journal if they have no private channel.
+- **Renames** only when two people's channels would sit side by side with the same name (`life-goals` → `life-goals-sam` and `life-goals-alex`).
+- **Removes** old categories once they're empty.
+- **Never changes who can see a channel.** Moving keeps each channel's permissions exactly as they were, and private channels go to their owner's 🔒 category.
+- **Undo**: tap **Undo** under the result, or `/garden undo`. Channels go back where they were with their old names. Removed categories come back. New channels that nobody used are removed.
+- **Monthly**: on the 1st, if it has ideas, it says so in #today with a **Show me** button.
+
+The bot needs **Manage Channels** and **Manage Roles** (to make the private categories). See [SETUP.md](SETUP.md), step 1.
+
+## Check-ins
+
+Each person taps **Start all 52** (or **Start with 12 basics** ⭐) on the card in #today, or runs `/life start`.
+
+- **Morning (8:00, `MORNING_HOUR`)**: your daily morning habits, anything due today (weekly, monthly, quarterly, yearly), and the next **2 one-time setups**. One-time setups come 2 at a time until all are done or skipped.
+- **Evening (21:00, `EVENING_HOUR`)**: evening habits (routine, sleep lock, tabs, home reset).
+- Tap a button when it's done (tap again to undo). **⏭️ Skip** a setup that isn't for you right now. **📖 How** shows the steps. **📋 My board** shows all 52.
+- Check-ins post in #today with a ping. `/life checkins` switches to DMs or pauses them.
+- **Sunday review** adds a scorecard for each person (systems running, check-offs this week, 🔥 streaks, what's slipping, the next setup) and birthdays in the next 30 days.
+
+Some systems run themselves from what you post:
+- **Birthdays**: "Mom's birthday is March 3" (or `/birthday`) → a ping a week before with the gift ideas you saved for her, and another on the day. `/birthdays` lists them.
+- **Decision Journal**: anything filed as a decision gets a ⏳ and a reminder 3 months later: how did it turn out?
+- **Mood Shift Playlist**: a low mood score ("mood 3/10") gets back up to 5 songs you saved in your mood channel.
+- **Packing Checklist**: a trip in your plans gets the packing list. "packing list" shows it anytime, and "pack: sunglasses" adds to yours for good.
+- **Gift Ideas, Reading Capture, Beautiful Life Doc, Friday Highlights**: posting in their channels counts as doing them.
+
+Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/life off <name>`, `/life checkins`, `/life start`.
+
+## The 52 systems
+
+⭐ = one of the 12 basics.
+
+### 💪 Body (Physical Health)
+
+| # | System | Rhythm | What it is | How Commonplace runs it |
+|---|---|---|---|---|
+| 8 | 🥘 Weekly Meal Plan ⭐ | weekly, Sundays | Pick the week's meals once, shop once. | Shows up on its day |
+| 9 | 🌙 Evening Routine ⭐ | daily, evening check-in | The same few steps every night so tomorrow starts easy. | Button in your check-in |
+| 10 | 🩺 Health Appointments | yearly, January 10 | Book the yearly checkups in one sitting. | Shows up on its day |
+| 13 | 🔒 Sleep Lock System | daily, evening check-in | A set bedtime, with the phone locked away. | Button in your check-in |
+| 14 | 🛏️ Sleep Environment | one-time setup | Make the bedroom dark, cool and quiet. | Setup queue, 2 at a time |
+| 15 | 🔄 Daily Reset Block | daily, morning check-in | A 15-minute pause mid-day to reset body and head. | Button in your check-in |
+| 16 | 🏃 Minimum Viable Workout ⭐ | daily, morning check-in | The smallest workout you'll do even on bad days. | Button in your check-in |
+| 17 | 💧 Hydration Autopilot ⭐ | daily, morning check-in | Drink water without having to think about it. | Button in your check-in |
+
+### 💛 Heart (Emotions)
+
+| # | System | Rhythm | What it is | How Commonplace runs it |
+|---|---|---|---|---|
+| 18 | 🎶 Mood Shift Playlist | when needed | Songs that reliably lift you, ready for a low day. | A low mood score gets your saved songs back |
+| 19 | 🩶 Grayscale Mode | one-time setup | A grey phone screen is far less tempting to scroll. | Setup queue, 2 at a time |
+| 20 | 🌅 Beautiful Life Doc | ongoing | A living page describing the life you want. | Counts when you post (posting in #goals counts) |
+
+### 🧠 Mind (Mind)
+
+| # | System | Rhythm | What it is | How Commonplace runs it |
+|---|---|---|---|---|
+| 21 | 📚 Reading Capture ⭐ | ongoing | Save the best lines and lessons from what you read and watch. | Counts when you post (posting in #quotes, #reading, #learning counts) |
+| 22 | ⚖️ Decision Journal | when needed | Write down big choices and why, then see how they turned out. | Asks how it went 3 months later |
+| 23 | 🧩 Offline Learning | weekly, Saturdays | One block a week of learning away from screens. | Shows up on its day |
+| 24 | 🥗 Information Diet | one-time setup | Choose what news and feeds get your attention. | Setup queue, 2 at a time |
+| 25 | 🔭 Annual Review | every 3 months, Jan, Apr, Jul, Oct 7th | Every 3 months, look back and set the next 3. | Shows up on its day |
+
+### 👥 People (Relationships)
+
+| # | System | Rhythm | What it is | How Commonplace runs it |
+|---|---|---|---|---|
+| 1 | 🎂 Birthday Reminders ⭐ | every 3 months, Jan, Apr, Jul, Oct 3rd | Never miss a birthday. I keep everyone's date and ping you a week early. | Pings a week before and on the day, with your gift ideas |
+| 11 | 🎁 Gift Ideas List ⭐ | ongoing | Save gift ideas the moment you hear them. | Counts when you post (posting in #gifts, #tastes counts) |
+| 26 | 🙅 Elegant No Scripts | when needed | Kind, ready-made ways to say no. | Kicks in when it fits |
+| 27 | 🍷 Date Night Menu | one-time setup | A ready list of date ideas, so no more "what do you want to do?" | Setup queue, 2 at a time |
+| 28 | ☕ Saturdays Ritual | weekly, Saturdays | A small weekly tradition with people you love. | Shows up on its day |
+| 29 | 🍝 Life Dinner ⭐ | monthly, on the 1st | A monthly dinner to talk about the big stuff together. | Shows up on its day |
+| 30 | 🫶 Inner Circle | monthly, on the 15th | Check in with the 5-10 people who matter most. | Shows up on its day |
+
+### 💼 Work (Career)
+
+| # | System | Rhythm | What it is | How Commonplace runs it |
+|---|---|---|---|---|
+| 3 | 🛡️ Focus Blocker | daily, morning check-in | Block distracting apps during your focus hours. | Button in your check-in |
+| 4 | 📭 Inbox Cleanup | one-time setup | Get email to zero once, then keep it there. | Setup queue, 2 at a time |
+| 31 | 🗓️ Calendar Scheduling | one-time setup | If it has a time, it goes on the calendar. | `/calendar connect`, then one-tap adds |
+| 32 | 🪪 LinkedIn Refresh | yearly, March 1 | Update your profile once a year. | Shows up on its day |
+| 33 | 🗺️ Ideal Week ⭐ | weekly, Sundays | Plan the shape of your week before it starts. | Shows up on its day |
+| 34 | 📨 3-2-1-0 Inbox | daily, morning check-in | Check email at 3 set times, handle each in 2 minutes or put it on 1 list, end at 0. | Button in your check-in |
+| 35 | ⌨️ Text Shortcuts | one-time setup | Type long things with a few letters. | Setup queue, 2 at a time |
+| 36 | 📝 AI Meeting Notes | one-time setup | Let an app take meeting notes so you can listen. | Setup queue, 2 at a time |
+| 37 | 📡 Reputation Radar | one-time setup | Know what people find when they search your name. | Setup queue, 2 at a time |
+| 38 | 🏆 Friday Highlights ⭐ | weekly, Fridays | Write down 3 wins every Friday. | Shows up on its day (posting in #wins counts) |
+
+### 💵 Money (Money)
+
+| # | System | Rhythm | What it is | How Commonplace runs it |
+|---|---|---|---|---|
+| 5 | 📊 Basic Budget ⭐ | weekly, Sundays | A 10-minute weekly look at money in and money out. | Shows up on its day |
+| 6 | 🐖 Automated Savings | one-time setup | Savings move on payday, before you can spend them. | Setup queue, 2 at a time |
+| 7 | 🧾 Bill Autopay | one-time setup | Every bill pays itself on time. | Setup queue, 2 at a time |
+| 39 | 📈 Savings Autopilot | one-time setup | Long-term saving that runs on its own every month. | Setup queue, 2 at a time |
+| 40 | 🗄️ Important Docs Vault | yearly, February 1 | One safe place for IDs, insurance and tax papers. | Shows up on its day |
+| 41 | ✂️ Subscription Reset | every 3 months, Jan, Apr, Jul, Oct 10th | Every 3 months, cancel what you don't use. | Shows up on its day |
+| 42 | 🧭 Money Map | yearly, January 3 | A once-a-year picture of everything you own and owe. | Shows up on its day |
+| 43 | ✈️ Travel Rewards | one-time setup | Everyday spending earns trips, without debt. | Setup queue, 2 at a time |
+| 44 | 🔍 Credit Check | every 3 months, Jan, Apr, Jul, Oct 15th | Check your credit report for mistakes or fraud. | Shows up on its day |
+
+### 🏠 Home (Environment)
+
+| # | System | Rhythm | What it is | How Commonplace runs it |
+|---|---|---|---|---|
+| 2 | 🔑 Password Manager | one-time setup | One app remembers every password, so you only remember one. | Setup queue, 2 at a time |
+| 12 | 🧳 Packing Checklist | when needed | One packing list you reuse, so you never forget the charger. | A trip in your plans gets the list; "pack: X" adds to it |
+| 45 | 🖥️ Desktop Reset | weekly, Sundays | Clear your computer desktop and downloads once a week. | Shows up on its day |
+| 46 | 🗂️ Tab Management | daily, evening check-in | Close every tab at the end of the day. | Button in your check-in |
+| 47 | 🧹 Home Reset ⭐ | daily, evening check-in | A 10-minute tidy so the house resets every night. | Button in your check-in |
+| 48 | 👕 Capsule Wardrobe | each season, Mar, Jun, Sep, Dec 1st | Fewer clothes you love, swapped each season. | Shows up on its day |
+| 49 | 🏡 Everything Has a Home | one-time setup | Every item gets a spot: keys, chargers, mail. | Setup queue, 2 at a time |
+| 50 | 🧰 Adulting Day | every 3 months, Jan, Apr, Jul, Oct 20th | One day each quarter for the boring stuff. | Shows up on its day |
+| 51 | 🔦 Emergency Kit | one-time setup | A grab-and-go kit for power cuts and emergencies. | Setup queue, 2 at a time |
+| 52 | 🛡️ Identity Protection | yearly, October 1 | Lock your identity so nobody can open accounts in your name. | Shows up on its day |

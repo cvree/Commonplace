@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { extractUrls, parseHtml, platformOf, renderSummary, summarizeLink, worthSummarizing } from "../src/links.js";
 import { renderList } from "../src/lists.js";
-import { planLayout, renderPlan } from "../src/setup.js";
+import { planGarden } from "../src/garden.js";
 import { collectionForChannel, defaultModeFor } from "../src/collections.js";
 import { localNow, nextRepeat, utcOffset } from "../src/time.js";
 import { Limiter, QuotaError } from "../src/brain/limiter.js";
@@ -58,16 +58,14 @@ test("long lists are trimmed to fit one Discord message", () => {
   assert.match(text, /more\. Ask me/);
 });
 
-test("setup reuses existing channels and adds a private journal per person", () => {
-  const plan = planLayout(["general", "Quotes", "skin"], [{ id: "1", name: "Sam" }, { id: "2", name: "Alex" }]);
-  const all = plan.flatMap((c) => c.channels);
-  assert.equal(all.find((c) => c.name === "quotes")!.exists, true);
-  assert.equal(all.find((c) => c.name === "skin")!.exists, true);
-  assert.equal(all.find((c) => c.name === "inbox")!.exists, false);
-  const sam = plan.find((c) => c.privateTo?.id === "1")!;
-  assert.equal(sam.channels[0]!.name, "sam-journal");
-  assert.equal(sam.channels[0]!.mode, "save");
-  assert.match(renderPlan(plan), /✔️ #quotes/);
+test("a brand-new server gets an inbox, the bot's channels, one channel per area and a private journal each", () => {
+  const plan = planGarden([], [], [{ id: "1", name: "Sam" }, { id: "2", name: "Alex" }]);
+  const made = plan.creates.map((c) => c.name);
+  for (const n of ["inbox", "today", "ask", "goals", "health", "mood", "learning", "people", "projects", "money", "home", "sam-journal", "alex-journal"]) {
+    assert.ok(made.includes(n), n);
+  }
+  assert.equal(plan.creates.find((c) => c.name === "sam-journal")!.mode, "save");
+  assert.equal(plan.creates.find((c) => c.name === "sam-journal")!.section, "private:1");
 });
 
 test("channel names map to collections; private-sounding ones start save-only", () => {

@@ -24,9 +24,11 @@ Extras, whenever you want them:
 4. Open this link with your Client ID pasted in, pick your server, and approve:
 
    ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applications.commands&permissions=2252074691718224
+   https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applications.commands&permissions=2252074960153680
    ```
-   That permission number lets the bot read, reply, react, pin its lists, and add channels when you run `/setup`. It can't ban, kick, or change roles.
+   That permission number lets the bot read, reply, react, pin its lists, and organize channels when you approve a tidy-up. **Manage Roles** is there only so it can make each person's private 🔒 category; it never edits anyone's roles. It can't ban or kick.
+
+   Already invited the bot with an older link? In Server Settings → Roles → the bot's role, turn on **Manage Channels** and **Manage Roles**.
 
 ## 2. Get a Gemini key and switch on your AI Pro credits
 
@@ -129,9 +131,10 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 
 ## First run in Discord
 
-1. Type `/setup`. The bot shows the layout it would build. It reuses channels you already have and only adds what's missing. Tap **Build it**.
-2. Post anything, anywhere. Watch for the reaction (🎬 💬 🎁 🧴 ⏰ …). That means it's filed.
-3. Ask in **#ask**, @mention the bot, or DM it: "what gift ideas do I have for mom?"
+1. Type `/setup`. The bot shows how it would organize the server into life areas (💪 Body, 💛 Heart, 🧠 Mind, 👥 People, 💼 Work, 💵 Money, 🏠 Home, plus 🧭 HQ and 🎯 Goals). It sorts the channels you already have, puts quiet ones in an archive, and adds only what's missing. Nothing is deleted, and who can see each channel doesn't change. Tap **Do it**. Changed your mind? Tap **Undo**.
+2. Each person taps **Start all 52** on the card in **#today** to turn on their life systems. Check-ins arrive every morning and evening. See [LIFE.md](LIFE.md).
+3. Post anything, anywhere. Watch for the reaction (🎬 💬 🎁 🧴 ⏰ …). That means it's filed.
+4. Ask in **#ask**, @mention the bot, or DM it: "what gift ideas do I have for mom?"
 
 ### Everyday controls (no commands needed)
 | You want to… | Do this |
@@ -140,10 +143,12 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 | Undo a filing | React ❌ to the card or your message |
 | Get reminded | Just say it: "remind me to call grandma Sunday 5pm" |
 | Snooze a reminder | Tap **+1 hour** or **Tomorrow** on it |
+| Check off a habit | Tap it in your morning or evening check-in |
+| Get your packing list | Post "packing list". Add to it with "pack: sunglasses" |
 | Find something | Ask in #ask or DM the bot. Answers link to the original message. |
 
 ### Optional commands
-`/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
+`/setup` or `/garden plan` organize the server · `/garden undo` put it back · `/life board` your 52 systems · `/life system` how one works · `/life checkins` DMs or pause · `/birthday` save a birthday · `/birthdays` list them · `/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
 
 ### Things it picks up on its own
 - **Photos:** a skin selfie, a screenshot of a quote, a product label. The bot looks at it and files it by what's in it.
@@ -161,6 +166,7 @@ Each channel has a mode:
 
 - Channels with names like *journal*, *diary*, *private*, *vent* start as **save-only**. Change any channel with `/mode`.
 - `/setup` gives each person a private 🔒 journal only they (and the bot) can see.
+- Tidying the server never changes who can see a channel. To guess where a channel goes, the AI sees only channel names, never messages, and never the names of save-only or private channels.
 - **Answers never show something to someone who can't already see it.** If a match is in a channel the other person can't open, the bot DMs it to you instead of posting it.
 
 ## If something's off
@@ -173,3 +179,5 @@ Each channel has a mode:
 | Calendar says it can't see your calendar | Share it with the robot email (step 5.7) with "Make changes to events" |
 | Reels only get a short summary | Instagram often blocks servers. Optional: export Instagram cookies from a logged-in browser to a `cookies.txt` file on the server and set `YT_DLP_COOKIES=/home/you/commonplace/cookies.txt`. Use a cookies file only from your own account, and know Instagram may flag automated access. |
 | Lists don't pin | Give the bot's role **Pin Messages** in Server Settings → Roles |
+| Tidy-up says some steps didn't work | Give the bot's role **Manage Channels** and **Manage Roles**, and drag it above other roles in Server Settings → Roles |
+| No check-ins | Did you tap **Start** in #today (or run `/life start`)? Check-ins come at `MORNING_HOUR` and `EVENING_HOUR` in your `TIMEZONE`. |
