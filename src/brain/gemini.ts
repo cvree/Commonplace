@@ -59,6 +59,37 @@ export class GeminiBrain implements Brain {
     }
   }
 
+  /**
+   * Check that the key works and both model names exist, without using any daily quota.
+   * Returns a plain-English problem per bad setting (empty when all is well).
+   */
+  async checkSetup(): Promise<string[]> {
+    const problems: string[] = [];
+    const settings = [
+      ["GEMINI_FAST_MODEL", this.config.fast.model],
+      ["GEMINI_SMART_MODEL", this.config.smart.model],
+    ] as const;
+    for (const [name, model] of settings) {
+      try {
+        await this.ai.models.get({ model });
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 0;
+        if (status === 400 || status === 401 || status === 403) {
+          problems.push("Google rejected GEMINI_API_KEY. Make a new key at https://aistudio.google.com/apikey and put it in .env.");
+          break;
+        }
+        if (status === 404) {
+          problems.push(
+            `${name}=${model} isn't a Gemini model your key can use. Pick one from https://ai.google.dev/gemini-api/docs/models and update .env.`,
+          );
+        } else {
+          problems.push(`Couldn't check ${name} (${model}): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+    return problems;
+  }
+
   async uploadFile(path: string, mimeType: string): Promise<{ fileUri: string; mimeType: string }> {
     let file = await this.ai.files.upload({ file: path, config: { mimeType } });
     // Videos need a moment to process before they can be used.

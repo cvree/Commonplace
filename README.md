@@ -38,7 +38,7 @@ TypeScript · discord.js · Gemini API (Google AI Pro credits) · MCP connector 
 ```bash
 npm install
 cp .env.example .env   # add your tokens
-npm test        # 63 tests, no keys needed
+npm test        # 65 tests, no keys needed
 npm run eval    # how well it sorts, using your Gemini key
 npm run dev
 ```

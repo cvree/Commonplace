@@ -198,4 +198,5 @@ It's a real taste of "post → AI files and replies". Limits: it runs only while
 - ✅ **52 life systems**: morning and evening check-ins with tap-to-check buttons, a setup queue (2 at a time), weekly, monthly, quarterly, seasonal and yearly rounds on their day, streaks, `/life board`, and a Sunday scorecard per person
 - ✅ **Birthdays**: picked up from plain talk or `/birthday`; pings a week early with saved gift ideas, and again on the day
 - ✅ Decision follow-ups after 3 months, a low-mood playlist from your own saved songs, and a packing list that learns
-- ⏭️ Next: run `/setup` on the real server and live with it for a week, measure accuracy on your real messages, nightly database backups, search by meaning, voice notes, Instagram saved-folder sync (opt-in)
+- ✅ Nightly database backups (last 7 kept in `data/backups`), plain-English startup errors for a bad token, missing intents or a wrong Gemini model, and tests on every push
+- ⏭️ Next: run `/setup` on the real server and live with it for a week, measure accuracy on your real messages, search by meaning, voice notes, Instagram saved-folder sync (opt-in)
