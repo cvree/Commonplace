@@ -153,7 +153,9 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 | Find something | Ask in #ask or DM the bot. Answers link to the original message. |
 
 ### Optional commands
-`/help` ask how anything works · `/tour` the 1-minute setup · `/welcome` make or refresh the guide channel · `/games on`, `off`, `week`, `limit`, `forget` your game time (only you see it) · `/setup` or `/garden plan` organize the server · `/garden undo` put it back · `/life board` your 52 systems · `/life system` how one works · `/life checkins` DMs or pause · `/birthday` save a birthday · `/birthdays` list them · `/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved, AI left today, and a setup checklist · `/export` download everything you can see as a file for any AI
+`/setup` or `/garden plan` organize the server · `/garden undo` put it back · `/life board` your 52 systems · `/life system` how one works · `/life checkins` DMs or pause · `/birthday` save a birthday · `/birthdays` list them · `/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
+
+Getting started and game time: `/help` ask how anything works · `/tour` the 1-minute setup · `/welcome` make or refresh the guide channel · `/games on`, `off`, `week`, `limit`, `forget` your game time (only you see it). `/status` also shows a setup checklist.
 
 ### Things it picks up on its own
 - **Photos:** a skin selfie, a screenshot of a quote, a product label. The bot looks at it and files it by what's in it.

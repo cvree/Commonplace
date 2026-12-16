@@ -75,7 +75,7 @@ function isStorable(ch: GuildBasedChannel): boolean {
 }
 
 export class Dodo implements ConnectorBackend {
-  client: Client;
+  readonly client: Client;
   private queue: string[] = [];
   private queueTimer: NodeJS.Timeout | null = null;
   private dirtyLists = new Set<string>(); // "guildId:collection"
@@ -124,7 +124,7 @@ export class Dodo implements ConnectorBackend {
       log("Presence Intent is off in the Discord Developer Portal, so game time is paused. Starting without it.");
       await this.client.destroy();
       this.presenceOn = false;
-      this.client = this.makeClient(false);
+      (this as { client: Client }).client = this.makeClient(false); // swapped once, before anything else uses it
       this.listen();
       await this.client.login(this.config.discordToken);
     }
