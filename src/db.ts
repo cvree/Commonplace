@@ -249,15 +249,22 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
   body,
   tokenize = 'porter unicode61'
 );
+-- Finds a message's row in the search index without scanning it (FTS5 can't index message_id).
+CREATE TABLE IF NOT EXISTS search_ids (
+  message_id TEXT PRIMARY KEY,
+  fts_rowid INTEGER NOT NULL
+);
 `;
 
 export class Store {
   readonly db: DatabaseSync;
+  private txDepth = 0;
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    // NORMAL is safe with WAL and skips a disk flush on every write, which matters on slow cloud disks.
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA);
     this.migrate();
   }
@@ -267,6 +274,29 @@ export class Store {
     const cols = new Set((this.db.prepare("PRAGMA table_info(channels)").all() as { name: string }[]).map((c) => c.name));
     if (!cols.has("area")) this.db.exec("ALTER TABLE channels ADD COLUMN area TEXT");
     if (!cols.has("owner_id")) this.db.exec("ALTER TABLE channels ADD COLUMN owner_id TEXT");
+    if (this.getState("search_ids_v1") === null) {
+      this.transaction(() => {
+        this.db.exec("INSERT OR REPLACE INTO search_ids (message_id, fts_rowid) SELECT message_id, rowid FROM search");
+        this.setState("search_ids_v1", "1");
+      });
+    }
+  }
+
+  /** Run many writes as one transaction: one disk flush instead of one per write. Nested calls join the outer one. */
+  transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) return fn();
+    this.db.exec("BEGIN");
+    this.txDepth++;
+    try {
+      const out = fn();
+      this.db.exec("COMMIT");
+      return out;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    } finally {
+      this.txDepth--;
+    }
   }
 
   // ---------- channels ----------
@@ -383,7 +413,7 @@ export class Store {
     this.db.prepare("DELETE FROM links WHERE message_id = ?").run(id);
     this.db.prepare("DELETE FROM media WHERE message_id = ?").run(id);
     this.db.prepare("DELETE FROM metrics WHERE message_id = ?").run(id);
-    this.db.prepare("DELETE FROM search WHERE message_id = ?").run(id);
+    this.unindex(id);
   }
 
   markFiled(id: string, value: 0 | 1 | 2): void {
@@ -604,8 +634,15 @@ export class Store {
   // ---------- search ----------
 
   /** Rebuild one message's search text from its content, filing and link summaries. */
+  private unindex(messageId: string): void {
+    const row = this.db.prepare("SELECT fts_rowid FROM search_ids WHERE message_id = ?").get(messageId) as { fts_rowid: number } | undefined;
+    if (!row) return;
+    this.db.prepare("DELETE FROM search WHERE rowid = ?").run(row.fts_rowid);
+    this.db.prepare("DELETE FROM search_ids WHERE message_id = ?").run(messageId);
+  }
+
   reindex(messageId: string): void {
-    this.db.prepare("DELETE FROM search WHERE message_id = ?").run(messageId);
+    this.unindex(messageId);
     const m = this.message(messageId);
     if (!m) return;
     const e = this.entry(messageId);
@@ -620,7 +657,8 @@ export class Store {
       .join("\n")
       .trim();
     if (body) {
-      this.db.prepare("INSERT INTO search (message_id, channel_id, body) VALUES (?, ?, ?)").run(messageId, m.channel_id, body);
+      const { lastInsertRowid } = this.db.prepare("INSERT INTO search (message_id, channel_id, body) VALUES (?, ?, ?)").run(messageId, m.channel_id, body);
+      this.db.prepare("INSERT INTO search_ids (message_id, fts_rowid) VALUES (?, ?)").run(messageId, lastInsertRowid);
     }
   }
 
