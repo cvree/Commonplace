@@ -57,3 +57,38 @@ test("reminders come due and repeat", () => {
   s.rescheduleReminder(id, 5000);
   assert.equal(s.dueReminders(1000).length, 0);
 });
+
+test("editing and deleting keep the search index in step", () => {
+  const s = freshStore();
+  const id = addMessage(s, "c-full", "old words about lavender");
+  s.updateMessageContent(id, "new words about rosemary");
+  assert.equal(s.search('"lavender"*', ["c-full"]).length, 0);
+  assert.equal(s.search('"rosemary"*', ["c-full"]).length, 1);
+  s.deleteMessage(id);
+  assert.equal(s.search('"rosemary"*', ["c-full"]).length, 0);
+  assert.equal((s.db.prepare("SELECT count(*) AS n FROM search").get() as { n: number }).n, 0);
+});
+
+test("a big history import stays fast, so live commands aren't held up", () => {
+  const s = freshStore();
+  const save = (n: number) =>
+    s.transaction(() => {
+      for (let k = 0; k < n; k++) addMessage(s, "c-full", `history message ${k} about retinol and gifts`);
+    });
+  save(5000);
+  const t = performance.now();
+  save(100);
+  // Used to scan the whole index for every message saved, so this grew with history size.
+  assert.ok(performance.now() - t < 500, "saving 100 messages after 5,000 should take well under half a second");
+});
+
+test("a failed transaction rolls back everything in it", () => {
+  const s = freshStore();
+  assert.throws(() =>
+    s.transaction(() => {
+      addMessage(s, "c-full", "this should vanish");
+      throw new Error("boom");
+    }),
+  );
+  assert.equal(s.search('"vanish"*', ["c-full"]).length, 0);
+});

@@ -56,6 +56,8 @@ import type { ConnectorBackend } from "./connector.js";
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
 const DAY = 86_400_000;
+/** A short pause so a long history import never holds up live commands on a small server. */
+const breather = () => new Promise<void>((resolve) => setTimeout(resolve, 25));
 
 /** Text channels and threads the bot can store messages from. */
 function isStorable(ch: GuildBasedChannel): boolean {
@@ -117,8 +119,7 @@ export class Dodo implements ConnectorBackend {
 
   private async onReady(): Promise<void> {
     log(`Logged in as ${this.client.user?.tag} in ${this.client.guilds.cache.size} server(s)`);
-    for (const guild of this.client.guilds.cache.values()) await this.syncGuild(guild);
-
+    // Timers first, so reminders and check-ins run while history is still loading.
     setInterval(() => this.checkReminders().catch((e) => log("reminder error", e)), 20_000);
     setInterval(() => this.flushLists().catch((e) => log("list error", e)), 15_000);
     setInterval(() => this.runLinkWorker().catch((e) => log("link worker error", e)), 60_000);
@@ -126,6 +127,7 @@ export class Dodo implements ConnectorBackend {
     setInterval(() => this.maybeWeeklyReview().catch((e) => log("review error", e)), 5 * 60_000);
     setInterval(() => this.lifeTick().catch((e) => log("life systems error", e)), 60_000);
     void this.runBacklog();
+    for (const guild of this.client.guilds.cache.values()) await this.syncGuild(guild);
   }
 
   private async syncGuild(guild: Guild): Promise<void> {
@@ -165,9 +167,14 @@ export class Dodo implements ConnectorBackend {
         const batch = await ch.messages.fetch({ limit: 100, after });
         if (batch.size === 0) break;
         const sorted = [...batch.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-        for (const m of sorted) if (this.saveIncoming(m, true)) saved++;
         after = sorted[sorted.length - 1]!.id;
-        this.store.setLastBackfilled(ch.id, after);
+        saved += this.store.transaction(() => {
+          let n = 0;
+          for (const m of sorted) if (this.saveIncoming(m, true)) n++;
+          this.store.setLastBackfilled(ch.id, after);
+          return n;
+        });
+        await breather(); // let slash commands and buttons through between batches
       }
     } else {
       // First time: walk back through the whole history.
@@ -176,11 +183,16 @@ export class Dodo implements ConnectorBackend {
       for (;;) {
         const batch = await ch.messages.fetch({ limit: 100, before });
         if (batch.size === 0) break;
-        for (const m of batch.values()) {
-          if (this.saveIncoming(m, true)) saved++;
-          if (!newest || BigInt(m.id) > BigInt(newest)) newest = m.id;
-        }
+        saved += this.store.transaction(() => {
+          let n = 0;
+          for (const m of batch.values()) {
+            if (this.saveIncoming(m, true)) n++;
+            if (!newest || BigInt(m.id) > BigInt(newest)) newest = m.id;
+          }
+          return n;
+        });
         before = [...batch.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp)[0]!.id;
+        await breather(); // let slash commands and buttons through between batches
       }
       if (newest) this.store.setLastBackfilled(ch.id, newest);
     }
@@ -1057,10 +1069,11 @@ export class Dodo implements ConnectorBackend {
   private async runLifeCommand(i: ChatInputCommandInteraction): Promise<void> {
     const guild = i.guild!;
     const sub = i.options.getSubcommand();
-    const member = await guild.members.fetch(i.user.id);
     if (sub === "start") {
+      await i.deferReply({ ephemeral: true }); // answer Discord within its 3-second window first
+      const member = await guild.members.fetch(i.user.id);
       const which = i.options.getString("which") === "basic" ? "basic" : "all";
-      await i.reply({ content: this.startLife(guild, member, which), ephemeral: true });
+      await i.editReply(this.startLife(guild, member, which));
       const clock = localClock(this.config.timezone);
       await this.postDigest(guild, i.user.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date);
       return;
