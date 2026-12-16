@@ -135,7 +135,7 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 
 ## First run in Discord
 
-1. Dodo makes a read-only **#welcome-to-dodo** channel the first time it starts, with the guide, the FAQ and a **Start the tour** button (a 1-minute setup: check-ins, game time, calendar). New members get the tour by DM. Deleted it? `/welcome` brings it back.
+1. Dodo makes a read-only **#welcome-to-dodo** channel the first time it starts, with the FAQ and a **Start the guide** button. `/guide` walks each person through every feature and sets it up with them as they go (reminders, habits, birthdays, game time, screen time, calendar, daily printout), with Back, Skip and Finish later. New members get the button by DM. Deleted it? `/welcome` brings it back.
 2. Type `/setup`. The bot shows how it would organize the server into life areas (💪 Body, 💛 Heart, 🧠 Mind, 👥 People, 💼 Work, 💵 Money, 🏠 Home, plus 🧭 HQ and 🎯 Goals). It sorts the channels you already have, puts quiet ones in an archive, and adds only what's missing. Nothing is deleted, and who can see each channel doesn't change. Tap **Do it**. Changed your mind? Tap **Undo**.
 3. Each person taps **Start all 52** on the card in **#today** to turn on their life systems. Check-ins arrive every morning and evening. See [LIFE.md](LIFE.md).
 4. Post anything, anywhere. Watch for the reaction (🎬 💬 🎁 🧴 ⏰ …). That means it's filed.
@@ -155,7 +155,7 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 ### Optional commands
 `/setup` or `/garden plan` organize the server · `/optimize` redesign it around the channels you use most · `/garden undo` put it back · `/life board` your 52 systems · `/life system` how one works · `/life checkins` DMs or pause · `/birthday` save a birthday · `/birthdays` list them · `/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
 
-Getting started and game time: `/help` ask how anything works · `/tour` the 1-minute setup · `/welcome` make or refresh the guide channel · `/games on`, `off`, `week`, `limit`, `forget` your game time (only you see it). `/screentime on` (walks you through taking the screenshot), `guide`, `week`, `goal`, `off`, `forget` your phone screen time (only you see it). `/timeline` your day in one view. `/printout` a page to print, `/printout every_day` one by DM each day. `/status` also shows a setup checklist.
+Getting started and game time: `/help` ask how anything works · `/guide` the step-by-step walkthrough that sets everything up with you (`/guide step:` jumps to one part; `/tour` does the same) · `/welcome` make or refresh the guide channel · `/games on`, `off`, `week`, `limit`, `forget` your game time (only you see it). `/screentime on` (walks you through taking the screenshot), `guide`, `week`, `goal`, `off`, `forget` your phone screen time (only you see it). `/timeline` your day in one view. `/printout` a page to print, `/printout every_day` one by DM each day. `/status` also shows a setup checklist.
 
 ### Things it picks up on its own
 - **Photos:** a skin selfie, a screenshot of a quote, a product label. The bot looks at it and files it by what's in it.

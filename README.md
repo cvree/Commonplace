@@ -15,7 +15,7 @@ Post anything (a thought, an Instagram reel, a YouTube link, a quote, a gift ide
 - **tracks your screen time**: send a screenshot of Screen Time (iPhone) or Digital Wellbeing (Android) and Dodo logs your total and top apps; `/screentime on` shows you exactly where to tap
 - **shows your day in one view**: `/timeline` lines up habits, saves, reminders, calendar, games and screen time, and Sunday brings a private "Your week" DM
 - **prints your day**: `/printout` makes a one-sheet, double-sided PDF with your day, the week's big news, a sudoku, a word search made from your day, and more
-- **explains itself**: a #welcome-to-dodo guide with a living FAQ, a 1-minute button tour, `/help` in plain words, and dates and times on everything it saves
+- **explains itself**: a #welcome-to-dodo guide with a living FAQ, `/guide`, a walkthrough that sets up each feature with you as you go, `/help` in plain words, and dates and times on everything it saves
 - **works from the Gemini app**: "what did I save about retinol?" or "save this chat to my Discord"
 
 Built for a small household server (you, your partner, a couple of friends), with real privacy between members.

@@ -20,6 +20,7 @@ import {
   type ModalSubmitInteraction,
   type PartialMessage,
   type SendableChannels,
+  type StringSelectMenuInteraction,
 } from "discord.js";
 import type { Config } from "./config.js";
 import type { Brain } from "./brain/brain.js";
@@ -64,7 +65,27 @@ import { dailyPuzzles, makeSudoku } from "./puzzles.js";
 import { eventLines, type GoogleCalendar } from "./calendar.js";
 import type { ConnectorBackend } from "./connector.js";
 import { GameLog, gameSummary, playingFrom, sessionLines, duration } from "./games.js";
-import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, tourStep, welcomeButtons, welcomePosts, type ChannelIds, type CheckItem } from "./welcome.js";
+import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, welcomeButtons, welcomePosts, type ChannelIds, type CheckItem } from "./welcome.js";
+import {
+  CHAPTER_TITLE,
+  SETUP_CHAPTERS,
+  chaptersFor,
+  gid,
+  guideMenu,
+  guideModal,
+  guideView,
+  isChapter,
+  isGuideForm,
+  markDone,
+  neighbour,
+  parseDuration,
+  parseGid,
+  parseRemindWhen,
+  screenStepView,
+  type ChapterId,
+  type GuideContext,
+  type GuideProgress,
+} from "./guide.js";
 import { whenLabel } from "./when.js";
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
@@ -541,28 +562,8 @@ export class Dodo implements ConnectorBackend {
     const asker = guild.members.cache.get(m.author.id) ?? (await guild.members.fetch(m.author.id).catch(() => null));
     if (!asker) return;
     if ("sendTyping" in m.channel) await m.channel.sendTyping().catch(() => {});
-
-    const askerCanView = this.viewableBy(guild, asker);
-    const audience = m.guild ? this.audienceCanView(guild, m.channelId) : null;
-    const { shareable, hidden } = splitByAudience(askerCanView, audience);
-    const modes = new Map(this.store.channels(guild.id).map((c) => [c.id, c.mode]));
-    const names = new Map(this.store.channels(guild.id).map((c) => [c.id, c.name]));
-
     try {
-      const result = await answerQuestion(this.brain, this.store, {
-        guildId: guild.id,
-        question: question.replace(/<@!?\d+>/g, "").trim(),
-        asker: asker.displayName,
-        aiChannels: [...shareable].filter((id) => modes.get(id) === "full"),
-        saveOnlyChannels: [...shareable].filter((id) => modes.get(id) === "save"),
-        hiddenChannels: [...hidden],
-        channelNames: names,
-        reminders: this.store.upcomingReminders(guild.id, Date.now() + 14 * DAY).filter((r) => shareable.has(r.channel_id)),
-        // Your calendar only shows up in answers only you can see (DMs) or when you're alone in the channel.
-        calendar: audience === null || this.humansWhoCanSee(guild, m.channelId) <= 1 ? await this.calendarText(guild.id, [asker.id], 14) : "",
-        timeZone: this.config.timezone,
-        activity: audience === null || this.humansWhoCanSee(guild, m.channelId) <= 1 ? this.gameContext(guild.id, asker.id) : "",
-      });
+      const result = await this.answerFor(guild, asker, question, m.guild ? m.channelId : null);
       await m.reply({ content: result.text, allowedMentions: { repliedUser: false, parse: [] } });
       if (result.privateLinks.length) {
         await asker
@@ -572,6 +573,30 @@ export class Dodo implements ConnectorBackend {
     } catch (err) {
       await m.reply({ content: this.friendlyError(err), allowedMentions: { repliedUser: false } }).catch(() => {});
     }
+  }
+
+  /** Answer a question for one person. `channelId` is where the answer will be shown; null means only the asker sees it. */
+  private async answerFor(guild: Guild, asker: GuildMember, question: string, channelId: string | null) {
+    const askerCanView = this.viewableBy(guild, asker);
+    const audience = channelId ? this.audienceCanView(guild, channelId) : null;
+    const { shareable, hidden } = splitByAudience(askerCanView, audience);
+    const modes = new Map(this.store.channels(guild.id).map((c) => [c.id, c.mode]));
+    const names = new Map(this.store.channels(guild.id).map((c) => [c.id, c.name]));
+    const alone = audience === null || this.humansWhoCanSee(guild, channelId!) <= 1;
+    return answerQuestion(this.brain, this.store, {
+      guildId: guild.id,
+      question: question.replace(/<@!?\d+>/g, "").trim(),
+      asker: asker.displayName,
+      aiChannels: [...shareable].filter((id) => modes.get(id) === "full"),
+      saveOnlyChannels: [...shareable].filter((id) => modes.get(id) === "save"),
+      hiddenChannels: [...hidden],
+      channelNames: names,
+      reminders: this.store.upcomingReminders(guild.id, Date.now() + 14 * DAY).filter((r) => shareable.has(r.channel_id)),
+      // Your calendar and game time only show up in answers only you can see (DMs) or when you're alone in the channel.
+      calendar: alone ? await this.calendarText(guild.id, [asker.id], 14) : "",
+      timeZone: this.config.timezone,
+      activity: alone ? this.gameContext(guild.id, asker.id) : "",
+    });
   }
 
   // ───────────────────────── privacy helpers ─────────────────────────
@@ -785,6 +810,12 @@ export class Dodo implements ConnectorBackend {
 
   private async onInteraction(i: Interaction): Promise<void> {
     if (i.isAutocomplete()) return this.onAutocomplete(i);
+    if ((i.isButton() || i.isStringSelectMenu() || i.isModalSubmit()) && i.customId.startsWith("gd:")) {
+      return this.onGuideInteraction(i).catch(async (err) => {
+        log("guide error", err);
+        if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
+      });
+    }
     if (i.isButton() && i.customId.startsWith("tour:")) return this.onTourButton(i);
     if (i.isButton()) {
       const [kind, action, arg] = i.customId.split(":");
@@ -913,7 +944,7 @@ export class Dodo implements ConnectorBackend {
         const q = i.options.getString("question")?.trim();
         const items = faq(this.channelIds(guild.id));
         if (!q) {
-          return void i.reply({ content: `**Ask me how anything works:** \`/help\` + your question.\n\n${items.map((it) => `• ${it.q}`).join("\n")}`.slice(0, 1990), ephemeral: true });
+          return void i.reply({ content: `**New here?** \`/guide\` walks you through everything and sets it up with you.\n**Ask me how anything works:** \`/help\` + your question.\n\n${items.map((it) => `• ${it.q}`).join("\n")}`.slice(0, 1990), ephemeral: true });
         }
         const hits = findFaq(q, items);
         const ask = this.namedChannel(guild.id, "ask");
@@ -925,12 +956,13 @@ export class Dodo implements ConnectorBackend {
       case "welcome": {
         await i.deferReply({ ephemeral: true });
         const id = await this.ensureWelcome(guild, true);
-        await i.editReply(id ? `Done: <#${id}> has the guide, FAQ and tour button. I keep it up to date on every restart.` : "I couldn't make the channel. Give my role **Manage Channels** in Server Settings → Roles.");
+        await i.editReply(id ? `Done: <#${id}> has the guide button and the FAQ. I keep it up to date on every restart.` : "I couldn't make the channel. Give my role **Manage Channels** in Server Settings → Roles.");
         return;
       }
+      case "guide":
       case "tour": {
-        await i.reply({ ...tourStep(1, this.tourContext(guild.id)), ephemeral: true });
-        return;
+        const step = i.commandName === "guide" ? i.options.getString("step") : null;
+        return this.openGuide(i, guild, isChapter(step ?? undefined) ? (step as ChapterId) : undefined);
       }
       case "games":
         return this.runGamesCommand(i);
@@ -939,23 +971,14 @@ export class Dodo implements ConnectorBackend {
       case "timeline": {
         await i.deferReply({ ephemeral: true });
         const day = i.options.getString("day") === "yesterday" ? addDays(this.today(), -1) : this.today();
-        const { data, bounds } = await this.dayData(guild, i.user.id, day);
-        const events = buildTimeline(data, bounds);
-        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder().setCustomId(`print:make:${day}`).setLabel("Printable page").setEmoji("🖨️").setStyle(ButtonStyle.Secondary),
-        );
-        await i.editReply({ content: timelineText(day, events, dayTotals(data, events), this.config.timezone), components: [row] });
+        await i.editReply(await this.timelineView(guild, i.user.id, day));
         return;
       }
       case "printout": {
         const every = i.options.getString("every_day");
         let note = "";
         if (every) {
-          const key = `print-auto:${guild.id}`;
-          const map = JSON.parse(this.store.getState(key) ?? "{}") as Record<string, string>;
-          if (every === "off") delete map[i.user.id];
-          else map[i.user.id] = every;
-          this.store.setState(key, JSON.stringify(map));
+          this.setPrintAuto(guild.id, i.user.id, every === "off" ? null : every === "morning" ? "morning" : "evening");
           if (every === "off") return void i.reply({ content: "🖨️ Stopped. `/printout` still makes one any time.", ephemeral: true });
           note = `\n📬 From now on I'll DM you a fresh one every ${every} at ${every === "evening" ? this.config.eveningHour : this.config.morningHour}:00.`;
         }
@@ -2277,6 +2300,28 @@ export class Dodo implements ConnectorBackend {
     }
   }
 
+  /** One person's day as a message, with a button for the printable page. */
+  private async timelineView(guild: Guild, userId: string, day: string) {
+    const { data, bounds } = await this.dayData(guild, userId, day);
+    const events = buildTimeline(data, bounds);
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`print:make:${day}`).setLabel("Printable page").setEmoji("🖨️").setStyle(ButtonStyle.Secondary),
+    );
+    return { content: timelineText(day, events, dayTotals(data, events), this.config.timezone), components: [row] };
+  }
+
+  /** Who gets a printout by DM every day, and when. */
+  private printAuto(guildId: string): Record<string, string> {
+    return JSON.parse(this.store.getState(`print-auto:${guildId}`) ?? "{}") as Record<string, string>;
+  }
+
+  private setPrintAuto(guildId: string, userId: string, every: "evening" | "morning" | null): void {
+    const map = this.printAuto(guildId);
+    if (every) map[userId] = every;
+    else delete map[userId];
+    this.store.setState(`print-auto:${guildId}`, JSON.stringify(map));
+  }
+
   /** Everything one person did on one day, from what Dodo already keeps. No AI. */
   private async dayData(guild: Guild, userId: string, day: string, withCalendar = true): Promise<{ data: DayData; bounds: { from: number; to: number } }> {
     const bounds = dayBounds(day, this.config.timezone);
@@ -2440,19 +2485,8 @@ export class Dodo implements ConnectorBackend {
     return ids;
   }
 
-  private tourContext(guildId: string) {
-    return {
-      guildId,
-      ids: this.channelIds(guildId),
-      calendarReady: Boolean(this.calendar),
-      presenceOn: this.presenceOn,
-      morningHour: this.config.morningHour,
-      eveningHour: this.config.eveningHour,
-    };
-  }
-
   /**
-   * Make (once) and refresh #welcome-to-dodo: the guide, the FAQ and the tour button, edited in place so it stays current.
+   * Make (once) and refresh #welcome-to-dodo: the intro, the FAQ and the Start the guide button, edited in place so it stays current.
    * On startup it's created only the first time; if someone deletes it, it stays deleted until `/welcome`.
    */
   private async ensureWelcome(guild: Guild, create: boolean): Promise<string | null> {
@@ -2468,7 +2502,7 @@ export class Dodo implements ConnectorBackend {
       ch = await guild.channels.create({
         name: WELCOME_CHANNEL,
         type: ChannelType.GuildText,
-        topic: "How Dodo works: where to post, how to ask, and the FAQ. Tap Start the tour to set yourself up.",
+        topic: "How Dodo works: where to post, how to ask, and the FAQ. Tap Start the guide to set yourself up.",
         position: 0,
         permissionOverwrites: [
           {
@@ -2507,42 +2541,339 @@ export class Dodo implements ConnectorBackend {
     return ch.id;
   }
 
-  /** New people get a DM with the tour, so they're set up in two minutes. */
+  /** New people get a DM with the guide button, so they get set up with a hand to hold. */
   private async greetMember(mem: GuildMember): Promise<void> {
     if (mem.user.bot) return;
     const welcome = this.channelIds(mem.guild.id).get(WELCOME_CHANNEL);
     await mem
       .send({
-        content: `🦤 Hi ${mem.displayName}! I'm Dodo, the memory of **${mem.guild.name}**. Post anything there and I'll file it, summarize links, remind you, and answer questions about it later.${welcome ? `\nThe guide lives in <#${welcome}>.` : ""}\nWant the 1-minute setup?`,
+        content: `🦤 Hi ${mem.displayName}! I'm Dodo, the memory of **${mem.guild.name}**. Post anything there and I'll file it, summarize links, remind you, and answer questions about it later.${welcome ? `\nThe guide lives in <#${welcome}>.` : ""}\nWant me to walk you through it? I'll set things up with you as we go.`,
         components: [welcomeButtons(mem.guild.id)],
       })
       .catch(() => {}); // DMs closed: the welcome channel still has the button
   }
 
+  /** The FAQ button, and tour buttons on older messages (they open the guide now). */
   private async onTourButton(i: ButtonInteraction): Promise<void> {
-    const [, step, choice, guildId] = i.customId.split(":");
+    const [, step, , guildId] = i.customId.split(":");
     const guild = this.client.guilds.cache.get(guildId ?? "");
     if (!guild) return void i.reply({ content: "I can't find that server anymore.", ephemeral: true });
-    const ctx = this.tourContext(guild.id);
     if (step === "faq") {
-      const items = faq(ctx.ids);
+      const items = faq(this.channelIds(guild.id));
       return void i.reply({ content: `${items.map((it) => `**${it.q}**\n${it.a}`).join("\n\n")}`.slice(0, 1990), ephemeral: true });
     }
+    return this.openGuide(i, guild);
+  }
+
+  // ───────────────────────── /guide ─────────────────────────
+
+  private guideProgressFor(guildId: string, userId: string): GuideProgress {
+    const raw = JSON.parse(this.store.getState(`dodo-guide:${guildId}:${userId}`) ?? "null") as GuideProgress | null;
+    return raw && isChapter(raw.at) ? { at: raw.at, done: (raw.done ?? []).filter(isChapter) } : { at: "hello", done: [] };
+  }
+
+  private saveGuideProgressFor(guildId: string, userId: string, p: GuideProgress): void {
+    this.store.setState(`dodo-guide:${guildId}:${userId}`, JSON.stringify(p));
+  }
+
+  /** Everything the guide needs to know about one person, read fresh on every tap. */
+  private guideContext(guild: Guild, member: GuildMember, inServer: boolean): GuideContext {
+    const life = this.store.lifeUser(guild.id, member.id);
+    const states = this.store.lifeStates(guild.id, member.id);
+    const setUp = this.setUpIds(guild.id, member.id);
+    const onIds = SYSTEMS.filter((s) => states.get(s.id)?.on).map((s) => s.id);
+    const next = life ? SYSTEMS.find((s) => states.get(s.id)?.on && needsSetup(s, states.get(s.id), setUp)) : undefined;
+    const auto = this.printAuto(guild.id)[member.id];
+    const ids = this.channelIds(guild.id);
+    return {
+      guildId: guild.id,
+      ids,
+      admin: member.permissions.has(PermissionFlagsBits.ManageChannels),
+      inServer,
+      presenceOn: this.presenceOn,
+      calendarReady: Boolean(this.calendar),
+      robotEmail: this.calendar?.robotEmail ?? null,
+      morningHour: this.config.morningHour,
+      eveningHour: this.config.eveningHour,
+      lifeOn: Boolean(life),
+      habitsOn: onIds.length,
+      checkinsWhere: life?.digest ?? null,
+      nextSetup: next ? { id: next.id, name: next.name, emoji: next.emoji } : null,
+      birthdays: this.store.birthdays(guild.id).filter((b) => b.added_by === member.id).length,
+      gamesOn: this.games.isTracked(guild.id, member.id),
+      gameLimitMin: this.games.player(guild.id, member.id)?.limit_min ?? 0,
+      screenOn: this.screen.isOn(guild.id, member.id),
+      screenGoalMin: this.screen.user(guild.id, member.id)?.goal_min ?? 0,
+      calendarOn: Boolean(this.calendar && this.store.calendarFor(guild.id, member.id)),
+      printAuto: auto === "morning" || auto === "evening" ? auto : null,
+      welcomeMade: ids.has(WELCOME_CHANNEL),
+    };
+  }
+
+  /** /guide (and /tour): open at the start, at a chosen step, or offer to pick up where they left off. */
+  private async openGuide(i: ChatInputCommandInteraction | ButtonInteraction, guild: Guild, start?: ChapterId): Promise<void> {
     const member = await guild.members.fetch(i.user.id).catch(() => null);
     if (!member) return void i.reply({ content: "You'll need to be in the server for this.", ephemeral: true });
-    let note = "";
-    if (choice === "basic" || choice === "all") {
-      note = this.startLife(guild, member, choice).replace(" Here's your first one.", "");
-      const clock = localClock(this.config.timezone);
-      await this.postDigest(guild, member.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date).catch((e) => log("first check-in failed:", e));
-    } else if (choice === "games") {
-      this.games.setTracking(guild.id, member.id, true);
-      this.resumeGames(guild, member.id);
-      note = "🎮 Game time is on. `/games week` shows it any time.";
+    const ctx = this.guideContext(guild, member, Boolean(i.guild));
+    let p = this.guideProgressFor(guild.id, member.id);
+    const at = start && chaptersFor(ctx).includes(start) ? start : "hello";
+    if (start) {
+      p = { ...p, at };
+      this.saveGuideProgressFor(guild.id, member.id, p);
     }
-    const view = tourStep(Number(step), ctx, note);
-    if (step === "1") await i.reply({ ...view, ephemeral: Boolean(i.guild) });
-    else await i.update(view);
+    await i.reply({ ...guideView(at, ctx, p), ephemeral: true });
+  }
+
+  /** Every button, dropdown and form in the guide. */
+  private async onGuideInteraction(i: ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction): Promise<void> {
+    const { action, guildId, a, b } = parseGid(i.customId);
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) return void i.reply({ content: "I can't find that server anymore.", ephemeral: true });
+    const member = await guild.members.fetch(i.user.id).catch(() => null);
+    if (!member) return void i.reply({ content: "You'll need to be in the server for this.", ephemeral: true });
+    const inServer = Boolean(i.guild);
+    const ctx = () => this.guideContext(guild, member, inServer);
+    let p = this.guideProgressFor(guild.id, member.id);
+    const save = () => this.saveGuideProgressFor(guild.id, member.id, p);
+    // Every guide button and form lives on the guide message itself, so redraw it in place.
+    const show = async (c: ChapterId, note = "") => {
+      p = { ...p, at: c };
+      save();
+      const view = guideView(c, ctx(), p, note);
+      if (i.isMessageComponent() || (i.isModalSubmit() && i.isFromMessage())) return void (await i.update(view));
+      await i.reply({ ...view, ephemeral: true });
+    };
+    const done = (c: ChapterId) => {
+      p = markDone(p, c);
+      save();
+    };
+
+    // From the welcome channel or the welcome DM: a fresh guide message, opened at the start.
+    if (action === "start" && i.isButton()) return this.openGuide(i, guild);
+    if (action === "go" && isChapter(a)) return void (await show(a));
+    if (action === "next" && isChapter(a)) {
+      if (!SETUP_CHAPTERS.has(a)) done(a); // skipping a setup step doesn't count as doing it
+      return void (await show(neighbour(a, ctx(), 1)));
+    }
+    if (action === "menu") {
+      if (i.isButton()) return void (await i.update(guideMenu(ctx(), p)));
+      return;
+    }
+    if (action === "pick" && i.isStringSelectMenu()) {
+      const c = i.values[0];
+      return void (await show(isChapter(c) ? c : p.at));
+    }
+    if (action === "later") {
+      save();
+      const where = CHAPTER_TITLE[p.at === "done" ? "hello" : p.at];
+      if (i.isButton()) return void (await i.update({ content: `⏸️ **Saved your place** (${where}). Type \`/guide\` any time and tap **Pick up** to carry on.`, components: [] }));
+      return;
+    }
+    if (action === "scr" && i.isButton()) {
+      const device: Device = a === "android" ? "android" : "iphone";
+      return void (await i.update(screenStepView(device, Number(b), ctx())));
+    }
+    if (action === "modal" && i.isButton()) {
+      if (a === "birthdays") return void (await i.showModal(askModal("birthdays", gid("form", guild.id, "birthdays"))));
+      if (isGuideForm(a)) return void (await i.showModal(guideModal(a, guild.id)));
+      return;
+    }
+    if (action === "form" && i.isModalSubmit()) return this.onGuideForm(i, guild, member, a ?? "", show, done);
+    if (action === "check" && a === "save") {
+      const recent = this.store.recentByAuthor(guild.id, member.id, Date.now() - 30 * 60_000).filter((m) => this.channelName(m.channel_id) !== WELCOME_CHANNEL);
+      if (!recent.length) {
+        return void (await show("save", `👀 I don't see a new message from you yet. Post something in ${this.channelIds(guild.id).get("inbox") ? `<#${this.channelIds(guild.id).get("inbox")}>` : "#inbox"}, then tap **I posted it** again. (If you posted in a channel set to 🚫 off, I can't see it.)`));
+      }
+      done("save");
+      const entry = recent.map((m) => this.store.entry(m.id)).find(Boolean);
+      const note = entry
+        ? `🎉 **Got it!** I filed _${entry.title}_ under **${collection(entry.collection)?.label ?? entry.collection}** ${emojiFor(entry.collection)}. That's all saving takes.`
+        : `🎉 **I see it!** It's in line to be filed; look for my emoji reaction on it in a minute. That's all saving takes.`;
+      return void (await show("save", note));
+    }
+    if (action === "do") return this.onGuideAction(i as ButtonInteraction, guild, member, a ?? "", b ?? "", show, done);
+  }
+
+  /** The buttons that turn things on. Each one reuses the same code as its slash command. */
+  private async onGuideAction(
+    i: ButtonInteraction,
+    guild: Guild,
+    member: GuildMember,
+    what: string,
+    arg: string,
+    show: (c: ChapterId, note?: string) => Promise<void>,
+    done: (c: ChapterId) => void,
+  ): Promise<void> {
+    const uid = member.id;
+    switch (what) {
+      case "life": {
+        const which = arg === "all" ? "all" : arg === "basic" ? "basic" : "small";
+        const note = this.startLife(guild, member, which).replace(" Here's your first one.", " Your first check-in is posted.");
+        done("checkins");
+        await show("checkins", note);
+        const clock = localClock(this.config.timezone);
+        await this.postDigest(guild, uid, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date).catch((e) => log("first check-in failed:", e));
+        return;
+      }
+      case "where": {
+        const where = arg === "dm" ? "dm" : arg === "off" ? "off" : "today";
+        this.store.setLifeDigest(guild.id, uid, where);
+        return show("checkins", { today: "📌 Check-ins will go in #today.", dm: "✉️ Check-ins will come by DM.", off: "⏸️ Check-ins paused. Your habits and streaks are kept." }[where]);
+      }
+      case "habit": {
+        const s = system(arg);
+        if (!s) return show("checkins");
+        this.store.setState(`guide-guild:${uid}`, guild.id);
+        const saved = this.guideProgress(guild.id, uid, s.id);
+        // A separate message, so the guide stays where it is underneath.
+        return void (await i.reply({
+          ...renderWalkthrough(s, uid, saved.step, saved.choice, { note: "When you're done, scroll back up to the guide.", vars: this.guideVars(guild.id, uid) }),
+          ephemeral: true,
+        }));
+      }
+      case "games": {
+        if (arg === "off") {
+          this.games.setTracking(guild.id, uid, false);
+          return show("games", "Game time is off. What's saved is kept; `/games forget` deletes it.");
+        }
+        this.games.setTracking(guild.id, uid, true);
+        this.resumeGames(guild, uid);
+        done("games");
+        return show("games", "🎮 **Game time is on.** `/games week` shows it any time.");
+      }
+      case "glimit": {
+        const min = Math.max(0, Math.min(720, Number(arg) || 0));
+        this.games.setLimit(guild.id, uid, min);
+        return show("games", min ? `⏱️ I'll DM you once you've played one game for ${duration(min * 60_000)}.` : "No play-time DMs.");
+      }
+      case "screen": {
+        if (arg === "off") {
+          this.screen.setTracking(guild.id, uid, false);
+          return show("screen", "Screen time reminders are off. What's saved is kept; `/screentime forget` deletes it.");
+        }
+        const device: Device = arg === "android" ? "android" : "iphone";
+        this.screen.setTracking(guild.id, uid, true);
+        this.screen.setDevice(guild.id, uid, device);
+        done("screen");
+        const p = this.guideProgressFor(guild.id, uid);
+        this.saveGuideProgressFor(guild.id, uid, { ...p, at: "screen" });
+        return void (await i.update(screenStepView(device, 0, this.guideContext(guild, member, Boolean(i.guild)))));
+      }
+      case "cal": {
+        this.store.setCalendar(guild.id, uid, "", null);
+        return show("calendar", "Disconnected. I won't read or add to your calendar.");
+      }
+      case "timeline": {
+        await i.deferReply({ ephemeral: true });
+        await i.editReply(await this.timelineView(guild, uid, this.today()));
+        return;
+      }
+      case "printnow": {
+        await i.deferReply({ ephemeral: true });
+        const { file, pages } = await this.printout(guild, uid, this.today(), false);
+        await i.editReply({ content: printNote(pages), files: [file] });
+        return;
+      }
+      case "print": {
+        const every = arg === "morning" ? "morning" : arg === "evening" ? "evening" : null;
+        this.setPrintAuto(guild.id, uid, every);
+        if (every) done("day");
+        return show("day", every ? `📬 I'll DM you a fresh printout every ${every} at ${every === "evening" ? this.config.eveningHour : this.config.morningHour}:00.` : "🖨️ No daily printout. `/printout` makes one any time.");
+      }
+      case "welcome":
+      case "tidy":
+      case "optimize": {
+        if (!i.guild || !member.permissions.has(PermissionFlagsBits.ManageChannels)) return void (await i.reply({ content: "Only someone who can manage channels can do that, from inside the server.", ephemeral: true }));
+        await i.deferReply({ ephemeral: true });
+        if (what === "welcome") {
+          const id = await this.ensureWelcome(guild, true);
+          done("server");
+          await i.editReply(id ? `👋 Done: <#${id}> has the guide button and the FAQ. I keep it up to date.` : "I couldn't make the channel. Give my role **Manage Channels** in Server Settings → Roles.");
+        } else if (what === "tidy") {
+          await i.editReply(await this.gardenPreview(guild));
+        } else {
+          await i.editReply(await this.optimizePreview(guild, uid, "me"));
+        }
+        return;
+      }
+    }
+  }
+
+  /** What people type into guide forms. */
+  private async onGuideForm(
+    i: ModalSubmitInteraction,
+    guild: Guild,
+    member: GuildMember,
+    form: string,
+    show: (c: ChapterId, note?: string) => Promise<void>,
+    done: (c: ChapterId) => void,
+  ): Promise<void> {
+    const get = (id: string) => {
+      try {
+        return i.fields.getTextInputValue(id)?.trim() ?? "";
+      } catch {
+        return "";
+      }
+    };
+    const uid = member.id;
+    switch (form) {
+      case "ask": {
+        const q = get("q");
+        if (!q) return show("ask");
+        await i.deferReply({ ephemeral: true });
+        try {
+          const result = await this.answerFor(guild, member, q, null);
+          const extra = result.privateLinks.length ? `\n\n🔒 More matches:\n${result.privateLinks.map((l) => `<${l}>`).join("\n")}` : "";
+          await i.editReply(`🔎 **${q.slice(0, 200)}**\n\n${result.text}${extra}\n\n_That's it: ask like this any time in #ask, by DM, or by @mentioning me. Scroll up to carry on with the guide._`.slice(0, 1990));
+        } catch (err) {
+          await i.editReply(this.friendlyError(err));
+        }
+        const p = markDone(this.guideProgressFor(guild.id, uid), "ask");
+        this.saveGuideProgressFor(guild.id, uid, p);
+        return;
+      }
+      case "remind": {
+        const what = get("what").slice(0, 150);
+        const at = parseRemindWhen(get("when"), this.config.timezone);
+        if (!what || !at) return show("remind", "🤔 I couldn't read that time. Try **6pm**, **tomorrow 9am** or **in 2 hours**. (In a normal message I understand more, like \"Sunday 5pm\" or \"every Monday\".)");
+        const channel = this.namedChannel(guild.id, "reminders", "today") ?? i.channelId ?? "";
+        this.store.addReminder({ guild_id: guild.id, user_id: uid, channel_id: channel, text: what, due_at: at, repeat: null, source_message_id: null });
+        done("remind");
+        return show("remind", `⏰ **Set:** _${what}_, ${discordTime(at)} (${discordTime(at, "R")}). I'll ping you${channel ? ` in <#${channel}>` : ""} with Done and snooze buttons.`);
+      }
+      case "birthdays": {
+        const { ok, bad } = parseBirthdayLines(get("text"));
+        for (const x of ok) this.store.setBirthday(guild.id, x.name, x.month, x.day, uid, null);
+        if (ok.length) done("birthdays");
+        const saved = ok.length ? `🎂 Saved ${ok.map((x) => `**${x.name}** (${birthdayLabel(x)})`).join(", ")}.` : "";
+        const missed = bad.length ? ` I couldn't read: ${bad.slice(0, 5).map((l) => `"${l}"`).join(", ")}. Try "Mom - March 3".` : "";
+        return show("birthdays", `${saved}${missed}`.trim() || "Nothing to save.");
+      }
+      case "goal": {
+        const min = parseDuration(get("goal"));
+        if (min === null || min > 16 * 60) return show("screen", "🤔 I couldn't read that. Try **3h**, **2h 30m** or **90m**.");
+        this.screen.setGoal(guild.id, uid, min);
+        return show("screen", min ? `🎯 Goal set: ${duration(min * 60_000)} a day. It shows as a line on your chart.` : "Goal cleared.");
+      }
+      case "cal": {
+        const id = get("id");
+        if (!this.calendar || !id) return show("calendar");
+        await i.deferUpdate().catch(() => {});
+        let note: string;
+        try {
+          await this.calendar.events(id, Date.now(), Date.now() + DAY); // proves we can see it
+          this.store.setCalendar(guild.id, uid, member.displayName, id);
+          done("calendar");
+          note = "📅 **Connected.** I'll offer to add events you mention, and your week shows up in the Sunday review.";
+        } catch (err) {
+          note = `⚠️ I can't see that calendar yet: ${(err as Error).message}\nDouble-check step 1 (share it with **${this.calendar.robotEmail}**, "Make changes to events"), wait a minute, then try again.`;
+        }
+        const p = { ...this.guideProgressFor(guild.id, uid), at: "calendar" as const };
+        this.saveGuideProgressFor(guild.id, uid, p);
+        await i.editReply(guideView("calendar", this.guideContext(guild, member, Boolean(i.guild)), p, note));
+        return;
+      }
+    }
   }
 
   /** What's connected and what isn't, each with how to fix it. */
@@ -2552,7 +2883,7 @@ export class Dodo implements ConnectorBackend {
       { ok: this.brain.remaining("fast") > 0, label: "Gemini is answering", fix: "today's free AI is used up; it resets after midnight Pacific" },
       { ok: this.channelIds(guild.id).has(WELCOME_CHANNEL), label: "Welcome channel and FAQ", fix: "run `/welcome`" },
       { ok: this.presenceOn, label: "Presence Intent (needed for game time)", fix: "Developer Portal → your app → Bot → turn on Presence Intent → restart Dodo", optional: true },
-      { ok: Boolean(life && life.digest !== "off"), label: "Your check-ins", fix: "`/tour` or `/life start`", optional: true },
+      { ok: Boolean(life && life.digest !== "off"), label: "Your check-ins", fix: "`/guide` or `/life start`", optional: true },
       { ok: this.games.isTracked(guild.id, userId), label: "Your game time", fix: "`/games on`", optional: true },
       { ok: this.screen.isOn(guild.id, userId), label: "Your screen time", fix: "`/screentime on`", optional: true },
       this.calendar

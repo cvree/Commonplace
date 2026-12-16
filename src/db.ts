@@ -450,6 +450,13 @@ export class Store {
       .all(guildId, since, ...channelIds) as unknown as StoredMessage[];
   }
 
+  /** One person's newest messages since a time, newest first. */
+  recentByAuthor(guildId: string, authorId: string, since: number, limit = 5): StoredMessage[] {
+    return this.db
+      .prepare("SELECT * FROM messages WHERE guild_id = ? AND author_id = ? AND created_at >= ? ORDER BY created_at DESC LIMIT ?")
+      .all(guildId, authorId, since, limit) as unknown as StoredMessage[];
+  }
+
   // ---------- entries ----------
 
   saveEntry(e: Omit<Entry, "card_channel_id" | "card_message_id"> & Partial<Entry>): void {

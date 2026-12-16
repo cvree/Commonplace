@@ -1,4 +1,4 @@
-// The #welcome-to-dodo channel, the FAQ behind /help, the button tour, and the setup checklist in /status.
+// The #welcome-to-dodo channel, the FAQ behind /help, and the setup checklist in /status. The walkthrough itself is guide.ts.
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
 
 export const WELCOME_CHANNEL = "welcome-to-dodo";
@@ -21,6 +21,11 @@ function ch(ids: ChannelIds, name: string): string {
 export function faq(ids: ChannelIds = new Map()): FaqItem[] {
   return [
     {
+      q: "How do I get set up?",
+      a: "Type `/guide`. It walks you through every feature one at a time and sets each one up with you right there: reminders, habits, game time, screen time, calendar and more. Skip anything, go back any time, and **Finish later** saves your place.",
+      keys: ["started", "start", "begin", "guide", "tour", "walkthrough", "learn", "new", "onboarding", "tutorial"],
+    },
+    {
       q: "Where do I post things?",
       a: `Anywhere Dodo can read. ${ch(ids, "inbox")} is the catch-all: drop a thought, a link, a photo, and Dodo files it and copies it to its home channel.`,
       keys: ["post", "save", "where", "drop", "put", "inbox"],
@@ -42,12 +47,12 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
     },
     {
       q: "What are check-ins and life systems?",
-      a: `52 small routines across 7 life areas. Turn them on with the tour or \`/life start\`; a morning and evening check-in arrives in ${ch(ids, "today")} (or by DM) with tap-to-check buttons. \`/life board\` shows your streaks.`,
+      a: `52 small routines across 7 life areas. Turn them on with \`/guide\` or \`/life start\`; a morning and evening check-in arrives in ${ch(ids, "today")} (or by DM) with tap-to-check buttons. \`/life board\` shows your streaks.`,
       keys: ["checkin", "check-in", "habit", "habits", "life", "systems", "streak", "morning", "evening"],
     },
     {
       q: "Can Dodo track my game time?",
-      a: "Yes, if you opt in with `/games on` (or the tour). Dodo notes when Discord shows you playing a game and when you stop. `/games week` shows your hours, and you get a weekly summary by DM. Only you see it. `/games off` stops it and `/games forget` deletes it.",
+      a: "Yes, if you opt in with `/games on` (or in `/guide`). Dodo notes when Discord shows you playing a game and when you stop. `/games week` shows your hours, and you get a weekly summary by DM. Only you see it. `/games off` stops it and `/games forget` deletes it.",
       keys: ["game", "games", "gaming", "play", "playing", "hours", "steam", "valorant", "presence"],
     },
     {
@@ -147,7 +152,7 @@ export function welcomePosts(ctx: WelcomeContext): string[] {
     "Dodo is this server's memory. Post anything (a thought, a reel, a gift idea, a photo) and it **files it**, **summarizes links**, **reminds you**, and **answers questions** with links back to the original message and the date you saved it.",
     "",
     "**No commands needed.** Watch for the emoji reaction: that means it's filed.",
-    "Tap **Start the tour** below for a 1-minute setup. Everything there can be changed later.",
+    "Tap **Start the guide** below: I'll show you each feature and set it up with you as we go. Skip anything; everything can be changed later.",
   ].join("\n");
 
   const placeLines = [
@@ -191,87 +196,9 @@ export function splitPost(text: string, max = 1900): string[] {
 
 export function welcomeButtons(guildId: string): ActionRowBuilder<ButtonBuilder> {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setCustomId(`tour:1:go:${guildId}`).setLabel("Start the tour").setEmoji("🚀").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`gd:start:${guildId}`).setLabel("Start the guide").setEmoji("🚀").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId(`tour:faq:go:${guildId}`).setLabel("FAQ").setEmoji("❓").setStyle(ButtonStyle.Secondary),
   );
-}
-
-// ---------- the tour ----------
-
-export interface TourContext {
-  guildId: string;
-  ids: ChannelIds;
-  calendarReady: boolean;
-  presenceOn: boolean;
-  morningHour: number;
-  eveningHour: number;
-}
-
-export interface TourView {
-  content: string;
-  components: ActionRowBuilder<ButtonBuilder>[];
-}
-
-const TOUR_STEPS = 4;
-
-function btn(id: string, label: string, style = ButtonStyle.Secondary, emoji?: string): ButtonBuilder {
-  const b = new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
-  return emoji ? b.setEmoji(emoji) : b;
-}
-
-/** One step of the tour. Buttons carry the step, the choice and the server, so the tour also works in DMs. */
-export function tourStep(step: number, ctx: TourContext, note = ""): TourView {
-  const g = ctx.guildId;
-  const head = (n: number, title: string) => `${note ? `${note}\n\n` : ""}**Step ${n} of ${TOUR_STEPS}: ${title}**`;
-  const row = (...b: ButtonBuilder[]) => [new ActionRowBuilder<ButtonBuilder>().addComponents(...b)];
-  switch (step) {
-    case 1:
-      return {
-        content: [
-          head(1, "Daily check-ins"),
-          `Dodo can run small routines with you (water, workouts, focus, a weekly reset…). A check-in comes at ${ctx.morningHour}:00 and ${ctx.eveningHour}:00 with buttons to tick off what you did, and streaks show up on Sunday.`,
-          "Start with the 12 basics, all 52, or skip for now.",
-        ].join("\n\n"),
-        components: row(
-          btn(`tour:2:basic:${g}`, "12 basics", ButtonStyle.Primary, "🌱"),
-          btn(`tour:2:all:${g}`, "All 52", ButtonStyle.Secondary, "🚀"),
-          btn(`tour:2:skip:${g}`, "Not now"),
-        ),
-      };
-    case 2:
-      return {
-        content: [
-          head(2, "Game time"),
-          "Want Dodo to keep track of how long you play? It notices when Discord shows you playing a game and when you stop, then shows your hours with `/games week` and DMs you a weekly summary. Only you ever see it, and you can turn it off or delete it any time.",
-          ctx.presenceOn ? "" : "_Heads up: the server owner still needs to turn on **Presence Intent** in the Discord Developer Portal before this starts counting. You can opt in now._",
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        components: row(btn(`tour:3:games:${g}`, "Track my games", ButtonStyle.Primary, "🎮"), btn(`tour:3:skip:${g}`, "Not now")),
-      };
-    case 3:
-      return {
-        content: [
-          head(3, "Google Calendar"),
-          ctx.calendarReady
-            ? "Connect your calendar and events you mention get an **Add to Google Calendar** button, and your week shows up in the Sunday review. Run `/calendar connect` with your Gmail address in the server; it tells you exactly what to share."
-            : "Calendar isn't switched on for this server yet (see docs/SETUP.md, step 5). You can skip this; everything else works without it.",
-        ].join("\n\n"),
-        components: row(btn(`tour:4:next:${g}`, "Next", ButtonStyle.Primary)),
-      };
-    default:
-      return {
-        content: [
-          head(4, "Try it"),
-          `1. Post something in ${ch(ctx.ids, "inbox")}, like "Mom would love a pottery class". Watch for 🎁.`,
-          `2. Ask in ${ch(ctx.ids, "ask")}: "what gift ideas do I have?"`,
-          "3. Say \"remind me to drink water in 1 hour\".",
-          "",
-          "That's it. `/help` answers questions any time, and `/status` shows what's connected. 🦤",
-        ].join("\n"),
-        components: [],
-      };
-  }
 }
 
 // ---------- setup checklist ----------
