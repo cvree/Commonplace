@@ -11,6 +11,8 @@ Post anything (a thought, an Instagram reel, a YouTube link, a quote, a gift ide
 - **organizes your life into 7 areas**: Body, Heart, Mind, People, Work, Money, Home. Your server is sorted to match, quiet channels are archived, and a monthly gardener keeps it tidy. Always previewed, always undoable.
 - **runs 52 life systems with you**: a morning and evening check-in with tap-to-check habits, one-time setups 2 at a time, weekly, monthly and yearly routines on their day, streaks, and a Sunday scorecard
 - **sees your photos and numbers**: skin selfies, screenshots, "slept 7h" become searchable and chartable
+- **tracks your game time**: opt in with `/games on` and Dodo logs when you play what, with a weekly summary only you see
+- **explains itself**: a #welcome-to-dodo guide with a living FAQ, a 1-minute button tour, `/help` in plain words, and dates and times on everything it saves
 - **works from the Gemini app**: "what did I save about retinol?" or "save this chat to my Discord"
 
 Built for a small household server (you, your partner, a couple of friends), with real privacy between members.

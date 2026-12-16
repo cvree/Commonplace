@@ -663,9 +663,10 @@ export class Store {
   }
 
   /** Full-text search limited to the given channels. `query` is an FTS5 expression. */
-  search(query: string, channelIds: string[], limit = 25): SearchHit[] {
+  search(query: string, channelIds: string[], limit = 25, span?: { from: number; to: number }): SearchHit[] {
     if (!query || channelIds.length === 0) return [];
     const marks = channelIds.map(() => "?").join(",");
+    const when = span ? "AND m.created_at BETWEEN ? AND ?" : "";
     try {
       return this.db
         .prepare(
@@ -674,13 +675,29 @@ export class Store {
            FROM search s
            JOIN messages m ON m.id = s.message_id
            LEFT JOIN entries e ON e.message_id = m.id
-           WHERE search MATCH ? AND s.channel_id IN (${marks})
+           WHERE search MATCH ? AND s.channel_id IN (${marks}) ${when}
            ORDER BY bm25(search) LIMIT ?`,
         )
-        .all(query, ...channelIds, limit) as unknown as SearchHit[];
+        .all(query, ...channelIds, ...(span ? [span.from, span.to] : []), limit) as unknown as SearchHit[];
     } catch {
       return []; // malformed query: treat as no results
     }
+  }
+
+  /** Messages from a stretch of time, filed ones first, newest first ("what did I save last weekend?"). */
+  between(channelIds: string[], from: number, to: number, limit = 25): SearchHit[] {
+    if (channelIds.length === 0) return [];
+    const marks = channelIds.map(() => "?").join(",");
+    return this.db
+      .prepare(
+        `SELECT m.id AS message_id, m.channel_id, m.author_name, m.content, m.created_at,
+                e.title, e.summary, e.collection
+         FROM messages m
+         LEFT JOIN entries e ON e.message_id = m.id
+         WHERE m.channel_id IN (${marks}) AND m.created_at BETWEEN ? AND ?
+         ORDER BY (e.message_id IS NULL), m.created_at DESC LIMIT ?`,
+      )
+      .all(...channelIds, from, to, limit) as unknown as SearchHit[];
   }
 
   // ---------- photos ----------

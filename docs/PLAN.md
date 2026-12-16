@@ -199,4 +199,8 @@ It's a real taste of "post → AI files and replies". Limits: it runs only while
 - ✅ **Birthdays**: picked up from plain talk or `/birthday`; pings a week early with saved gift ideas, and again on the day
 - ✅ Decision follow-ups after 3 months, a low-mood playlist from your own saved songs, and a packing list that learns
 - ✅ Nightly database backups (last 7 kept in `data/backups`), plain-English startup errors for a bad token, missing intents or a wrong Gemini model, and tests on every push
-- ⏭️ Next: run `/setup` on the real server and live with it for a week, measure accuracy on your real messages, search by meaning, voice notes, Instagram saved-folder sync (opt-in)
+- ✅ **Welcome and setup**: #welcome-to-dodo with the guide and a FAQ that's re-edited on every start, a button tour (check-ins, game time, calendar) in the channel and by DM for new members, `/help` answers from the FAQ with no AI, and a setup checklist in `/status`
+- ✅ **Dates and times everywhere**: cards show when things were saved, answer citations carry the date, and questions understand "yesterday", "last weekend", "in October", "the last 3 days"
+- ✅ **Game time**: opt-in per person; sessions from Discord presence (Presence Intent, optional), restart-safe, `/games week`, a play-limit DM, a weekly DM summary, and answers like "how much did I play this week?" in DMs. No AI calls
+- ⏭️ Next: Instagram saves library (folders, search by meaning, import from Instagram's data export), then screen time from screenshots and YouTube history from Takeout. See the roadmap doc.
+- ⏭️ Also: run `/setup` on the real server and live with it for a week, measure accuracy on your real messages, search by meaning, voice notes, Instagram saved-folder sync (opt-in)

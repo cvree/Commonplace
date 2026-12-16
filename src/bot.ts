@@ -53,6 +53,9 @@ import { describeImages, imageAttachments } from "./media.js";
 import { chartPng, toSeries } from "./charts.js";
 import { eventLines, type GoogleCalendar } from "./calendar.js";
 import type { ConnectorBackend } from "./connector.js";
+import { GameLog, gameSummary, playingFrom, sessionLines, duration } from "./games.js";
+import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, tourStep, welcomeButtons, welcomePosts, type ChannelIds, type CheckItem } from "./welcome.js";
+import { whenLabel } from "./when.js";
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
 const DAY = 86_400_000;
@@ -72,7 +75,7 @@ function isStorable(ch: GuildBasedChannel): boolean {
 }
 
 export class Dodo implements ConnectorBackend {
-  readonly client: Client;
+  client: Client;
   private queue: string[] = [];
   private queueTimer: NodeJS.Timeout | null = null;
   private dirtyLists = new Set<string>(); // "guildId:collection"
@@ -87,7 +90,17 @@ export class Dodo implements ConnectorBackend {
     private brain: Brain,
     private calendar: GoogleCalendar | null = null,
   ) {
-    this.client = new Client({
+    this.games = new GameLog(store.db);
+    this.client = this.makeClient(true);
+  }
+
+  /** Game time and setup status. */
+  private games: GameLog;
+  /** False when Presence Intent is off in the Developer Portal, so game time can't be seen. */
+  presenceOn = true;
+
+  private makeClient(presence: boolean): Client {
+    return new Client({
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
@@ -95,12 +108,29 @@ export class Dodo implements ConnectorBackend {
         GatewayIntentBits.GuildMembers,
         GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.DirectMessages,
+        ...(presence ? [GatewayIntentBits.GuildPresences] : []),
       ],
       partials: [Partials.Channel, Partials.Message, Partials.Reaction],
     });
   }
 
   async start(): Promise<void> {
+    this.listen();
+    try {
+      await this.client.login(this.config.discordToken);
+    } catch (err) {
+      if ((err as { code?: unknown }).code !== "DisallowedIntents") throw err;
+      // Presence Intent is the optional one (game time). Start without it rather than not at all.
+      log("Presence Intent is off in the Discord Developer Portal, so game time is paused. Starting without it.");
+      await this.client.destroy();
+      this.presenceOn = false;
+      this.client = this.makeClient(false);
+      this.listen();
+      await this.client.login(this.config.discordToken);
+    }
+  }
+
+  private listen(): void {
     const c = this.client;
     c.once(Events.ClientReady, () => this.onReady().catch((e) => log("startup error", e)));
     c.on(Events.MessageCreate, (m) => this.onMessage(m).catch((e) => log("message error", e)));
@@ -112,7 +142,10 @@ export class Dodo implements ConnectorBackend {
       if (isStorable(ch)) this.store.upsertChannel(ch.id, ch.guildId, ch.name, defaultModeFor(ch.name));
     });
     c.on(Events.GuildCreate, (g) => this.syncGuild(g).catch((e) => log("guild sync error", e)));
-    await c.login(this.config.discordToken);
+    c.on(Events.PresenceUpdate, (_, p) => {
+      if (p.guild && p.userId) this.onPresence(p.guild.id, p.userId, p.activities);
+    });
+    c.on(Events.GuildMemberAdd, (mem) => this.greetMember(mem).catch((e) => log("welcome DM error", e)));
   }
 
   // ───────────────────────── startup ─────────────────────────
@@ -126,6 +159,8 @@ export class Dodo implements ConnectorBackend {
     setInterval(() => this.runBacklog().catch((e) => log("backlog error", e)), 10 * 60_000);
     setInterval(() => this.maybeWeeklyReview().catch((e) => log("review error", e)), 5 * 60_000);
     setInterval(() => this.lifeTick().catch((e) => log("life systems error", e)), 60_000);
+    setInterval(() => this.gameTick().catch((e) => log("game time error", e)), 60_000);
+    this.games.closeStale(); // sessions cut off while the bot was offline end where they were last seen
     void this.runBacklog();
     for (const guild of this.client.guilds.cache.values()) await this.syncGuild(guild);
   }
@@ -133,6 +168,7 @@ export class Dodo implements ConnectorBackend {
   private async syncGuild(guild: Guild): Promise<void> {
     await guild.commands.set(commandData);
     await guild.members.fetch();
+    this.resumeGames(guild);
     const channels = await guild.channels.fetch();
     const threads = await guild.channels.fetchActiveThreads().catch(() => null);
     const all = [...channels.values(), ...(threads?.threads.values() ?? [])].filter(
@@ -150,6 +186,7 @@ export class Dodo implements ConnectorBackend {
     log(`Synced ${guild.name}: ${all.length} channels. Backfilling history…`);
     for (const ch of all) await this.backfill(ch).catch((e) => log(`backfill #${ch.name} failed:`, e.message));
     log(`Backfill done for ${guild.name}.`);
+    await this.ensureWelcome(guild, false).catch((e) => log("welcome channel error", e.message));
   }
 
   /** Save every message we don't have yet, oldest gaps first. Messages are saved, not sent to the AI here. */
@@ -437,7 +474,7 @@ export class Dodo implements ConnectorBackend {
     if (!ch?.isSendable()) return;
     const group = e.group_key ? ` · for **${e.group_key}**` : "";
     const card = await ch.send({
-      content: `${emojiFor(coll)} **${e.title}**${group}\n${e.summary ? `${e.summary}\n` : ""}_from ${row.author_name} in <#${row.channel_id}> · [jump](<${jumpLink(row.guild_id, row.channel_id, row.id)}>) · reply to fix, ❌ to undo_`,
+      content: `${emojiFor(coll)} **${e.title}**${group}\n${e.summary ? `${e.summary}\n` : ""}_from ${row.author_name} in <#${row.channel_id}> · ${discordTime(row.created_at)} · [jump](<${jumpLink(row.guild_id, row.channel_id, row.id)}>) · reply to fix, ❌ to undo_`,
       allowedMentions: { parse: [] },
     });
     this.store.setEntryCard(row.id, ch.id, card.id);
@@ -492,6 +529,7 @@ export class Dodo implements ConnectorBackend {
         // Your calendar only shows up in answers only you can see (DMs) or when you're alone in the channel.
         calendar: audience === null || this.humansWhoCanSee(guild, m.channelId) <= 1 ? await this.calendarText(guild.id, [asker.id], 14) : "",
         timeZone: this.config.timezone,
+        activity: audience === null || this.humansWhoCanSee(guild, m.channelId) <= 1 ? this.gameContext(guild.id, asker.id) : "",
       });
       await m.reply({ content: result.text, allowedMentions: { repliedUser: false, parse: [] } });
       if (result.privateLinks.length) {
@@ -563,7 +601,7 @@ export class Dodo implements ConnectorBackend {
               this.markListDirty(row.guild_id, e.collection);
               if (e.card_channel_id && e.card_message_id) {
                 const card = await this.fetchMessage(e.card_channel_id, e.card_message_id);
-                await card?.edit(`${text}\n_from ${row.author_name} · [jump](<${jumpLink(row.guild_id, row.channel_id, row.id)}>)_`).catch(() => {});
+                await card?.edit(`${text}\n_from ${row.author_name} · ${discordTime(row.created_at)} · [jump](<${jumpLink(row.guild_id, row.channel_id, row.id)}>)_`).catch(() => {});
               }
             }
             if (live) {
@@ -714,6 +752,7 @@ export class Dodo implements ConnectorBackend {
 
   private async onInteraction(i: Interaction): Promise<void> {
     if (i.isAutocomplete()) return this.onAutocomplete(i);
+    if (i.isButton() && i.customId.startsWith("tour:")) return this.onTourButton(i);
     if (i.isButton()) {
       const [kind, action, arg] = i.customId.split(":");
       if (kind === "rem") {
@@ -819,11 +858,36 @@ export class Dodo implements ConnectorBackend {
       case "status": {
         const s = this.store.stats(guild.id);
         await i.reply({
-          content: `📦 ${s.messages} messages saved · 🗂️ ${s.entries} filed · 🔗 ${s.links} links summarized · ⏰ ${s.reminders} reminders\n🔋 AI requests left today: ${this.brain.remaining("fast")} quick, ${this.brain.remaining("smart")} deep`,
+          content: `📦 ${s.messages} messages saved · 🗂️ ${s.entries} filed · 🔗 ${s.links} links summarized · ⏰ ${s.reminders} reminders\n🔋 AI requests left today: ${this.brain.remaining("fast")} quick, ${this.brain.remaining("smart")} deep\n\n**Setup**\n${renderChecklist(this.setupChecks(guild, i.user.id))}`.slice(0, 1990),
           ephemeral: true,
         });
         return;
       }
+      case "help": {
+        const q = i.options.getString("question")?.trim();
+        const items = faq(this.channelIds(guild.id));
+        if (!q) {
+          return void i.reply({ content: `**Ask me how anything works:** \`/help\` + your question.\n\n${items.map((it) => `• ${it.q}`).join("\n")}`.slice(0, 1990), ephemeral: true });
+        }
+        const hits = findFaq(q, items);
+        const ask = this.namedChannel(guild.id, "ask");
+        const text = hits.length
+          ? hits.map((it) => `**${it.q}**\n${it.a}`).join("\n\n")
+          : `I don't have that in the FAQ yet. Ask in ${ask ? `<#${ask}>` : "#ask"} and I'll look through what's saved, or try \`/help\` on its own for the list.`;
+        return void i.reply({ content: text.slice(0, 1990), ephemeral: true });
+      }
+      case "welcome": {
+        await i.deferReply({ ephemeral: true });
+        const id = await this.ensureWelcome(guild, true);
+        await i.editReply(id ? `Done: <#${id}> has the guide, FAQ and tour button. I keep it up to date on every restart.` : "I couldn't make the channel. Give my role **Manage Channels** in Server Settings → Roles.");
+        return;
+      }
+      case "tour": {
+        await i.reply({ ...tourStep(1, this.tourContext(guild.id)), ephemeral: true });
+        return;
+      }
+      case "games":
+        return this.runGamesCommand(i);
       case "calendar": {
         const sub = i.options.getSubcommand();
         if (!this.calendar) {
@@ -868,7 +932,7 @@ export class Dodo implements ConnectorBackend {
           if (!entries.length) continue;
           lines.push(`## ${collection(c as string)?.label ?? c}`, "");
           for (const e of entries) {
-            lines.push(`- **${e.title}**${e.group_key ? ` (${e.group_key})` : ""} — ${e.summary} [link](${jumpLink(guild.id, e.channel_id, e.message_id)})`);
+            lines.push(`- **${e.title}**${e.group_key ? ` (${e.group_key})` : ""} · ${whenLabel(e.created_at, this.config.timezone, true)} — ${e.summary} [link](${jumpLink(guild.id, e.channel_id, e.message_id)})`);
           }
           lines.push("");
         }
@@ -1439,6 +1503,234 @@ export class Dodo implements ConnectorBackend {
   private async deleteMessageById(channelId: string, messageId: string): Promise<void> {
     const m = await this.fetchMessage(channelId, messageId);
     await m?.delete().catch(() => {});
+  }
+
+  // ───────────────────────── game time ─────────────────────────
+
+  private onPresence(guildId: string, userId: string, activities: Parameters<typeof playingFrom>[0]): void {
+    if (!this.games.isTracked(guildId, userId)) return;
+    this.games.observe(guildId, userId, playingFrom(activities));
+  }
+
+  /** What tracked people are playing right now, after a restart or a new opt-in. */
+  private resumeGames(guild: Guild, onlyUser?: string): void {
+    if (!this.presenceOn) return;
+    for (const p of this.games.players(guild.id)) {
+      if (onlyUser && p.user_id !== onlyUser) continue;
+      this.games.observe(guild.id, p.user_id, playingFrom(guild.presences.cache.get(p.user_id)?.activities ?? []));
+    }
+  }
+
+  /** Every minute: confirm open sessions, send play-limit DMs, and the weekly summary on review day. */
+  private async gameTick(): Promise<void> {
+    if (!this.presenceOn) return;
+    const now = Date.now();
+    const clock = localClock(this.config.timezone);
+    for (const guild of this.client.guilds.cache.values()) {
+      this.resumeGames(guild);
+      for (const o of this.games.openSessions()) {
+        if (o.guild_id !== guild.id || o.warned) continue;
+        const limit = this.games.player(guild.id, o.user_id)?.limit_min ?? 0;
+        if (!limit || now - o.started_at < limit * 60_000) continue;
+        this.games.markWarned(o);
+        const member = guild.members.cache.get(o.user_id);
+        await member?.send(`🎮 You've been playing **${o.game}** for ${duration(now - o.started_at)} (since ${whenLabel(o.started_at, this.config.timezone)}). Maybe a stretch and some water? 💧`).catch(() => {});
+      }
+      const key = `games:weekly:${guild.id}`;
+      if (clock.weekday === this.config.reviewDay && clock.hour === this.config.reviewHour && this.store.getState(key) !== clock.date) {
+        this.store.setState(key, clock.date);
+        for (const p of this.games.players(guild.id)) {
+          const text = gameSummary(this.games.sessions(guild.id, p.user_id, now - 7 * DAY, now), this.config.timezone, "this week");
+          if (text) await guild.members.cache.get(p.user_id)?.send(`${text}\n_Only you see this. \`/games week\` any time, \`/games off\` to stop._`).catch(() => {});
+        }
+      }
+    }
+  }
+
+  /** Someone's recent game time, for answers only they will see. */
+  private gameContext(guildId: string, userId: string): string {
+    if (!this.games.isTracked(guildId, userId)) return "";
+    const now = Date.now();
+    const recent = this.games.sessions(guildId, userId, now - 30 * DAY, now);
+    const playing = this.games.openSessions(guildId, userId).map((o) => `- Playing ${o.game} right now, since ${whenLabel(o.started_at, this.config.timezone)}`);
+    if (!recent.length && !playing.length) return "";
+    return [gameSummary(this.games.sessions(guildId, userId, now - 7 * DAY, now), this.config.timezone, "last 7 days"), "Sessions, last 30 days:", sessionLines(recent, this.config.timezone), ...playing]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  private async runGamesCommand(i: ChatInputCommandInteraction): Promise<void> {
+    const guild = i.guild!;
+    const sub = i.options.getSubcommand();
+    const paused = this.presenceOn ? "" : "\n⚠️ It can't see games yet: the server owner needs to turn on **Presence Intent** (Discord Developer Portal → your app → Bot → Privileged Gateway Intents), then restart Dodo.";
+    if (sub === "on") {
+      this.games.setTracking(guild.id, i.user.id, true);
+      this.resumeGames(guild, i.user.id);
+      return void i.reply({
+        content: `🎮 Game time is on. I'll note when Discord shows you playing and when you stop. \`/games week\` shows your hours; a summary comes by DM on review day. Only you see it.\nMake sure **Settings → Activity Privacy → Share your detected activities** is on in Discord.${paused}`,
+        ephemeral: true,
+      });
+    }
+    if (sub === "off") {
+      this.games.setTracking(guild.id, i.user.id, false);
+      return void i.reply({ content: "Game time is off. What's saved is kept; `/games forget` deletes it.", ephemeral: true });
+    }
+    if (sub === "forget") {
+      this.games.forget(guild.id, i.user.id);
+      return void i.reply({ content: "🧹 Deleted all your saved game time.", ephemeral: true });
+    }
+    if (sub === "limit") {
+      const minutes = i.options.getInteger("minutes", true);
+      this.games.setLimit(guild.id, i.user.id, minutes);
+      return void i.reply({ content: minutes ? `⏱️ I'll DM you once you've played one game for ${duration(minutes * 60_000)}.${paused}` : "No more play-time DMs.", ephemeral: true });
+    }
+    const days = i.options.getInteger("days") ?? 7;
+    const now = Date.now();
+    const done = this.games.sessions(guild.id, i.user.id, now - days * DAY, now);
+    const open = this.games.openSessions(guild.id, i.user.id).map((o) => ({ id: 0, guild_id: o.guild_id, user_id: o.user_id, game: o.game, started_at: o.started_at, ended_at: now }));
+    const text = gameSummary([...done, ...open], this.config.timezone, days === 7 ? "last 7 days" : `last ${days} days`);
+    const tracked = this.games.isTracked(guild.id, i.user.id);
+    await i.reply({
+      content: text
+        ? `${text}${open.length ? `\n_Playing ${open.map((o) => o.game).join(", ")} right now._` : ""}`
+        : tracked
+          ? `No game time in the last ${days} days yet.${paused}`
+          : "Game time is off for you. Turn it on with `/games on`.",
+      ephemeral: true,
+    });
+  }
+
+  // ───────────────────────── welcome, tour, help ─────────────────────────
+
+  /** Text channel name → id, for linking channels in the guide. */
+  private channelIds(guildId: string): ChannelIds {
+    const ids: ChannelIds = new Map();
+    const guild = this.client.guilds.cache.get(guildId);
+    for (const c of guild?.channels.cache.values() ?? []) {
+      if (c.type === ChannelType.GuildText && !ids.has(c.name)) ids.set(c.name, c.id);
+    }
+    return ids;
+  }
+
+  private tourContext(guildId: string) {
+    return {
+      guildId,
+      ids: this.channelIds(guildId),
+      calendarReady: Boolean(this.calendar),
+      presenceOn: this.presenceOn,
+      morningHour: this.config.morningHour,
+      eveningHour: this.config.eveningHour,
+    };
+  }
+
+  /**
+   * Make (once) and refresh #welcome-to-dodo: the guide, the FAQ and the tour button, edited in place so it stays current.
+   * On startup it's created only the first time; if someone deletes it, it stays deleted until `/welcome`.
+   */
+  private async ensureWelcome(guild: Guild, create: boolean): Promise<string | null> {
+    const key = `welcome:${guild.id}`;
+    const saved = JSON.parse(this.store.getState(key) ?? "null") as { channelId: string; ids: string[] } | null;
+    let ch =
+      (saved ? guild.channels.cache.get(saved.channelId) : undefined) ??
+      guild.channels.cache.find((c) => c.name === WELCOME_CHANNEL && c.type === ChannelType.GuildText);
+    if (!ch || ch.type !== ChannelType.GuildText) {
+      if (!create && this.store.getState(`welcome-made:${guild.id}`)) return null;
+      const me = guild.members.me;
+      if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) return null;
+      ch = await guild.channels.create({
+        name: WELCOME_CHANNEL,
+        type: ChannelType.GuildText,
+        topic: "How Dodo works: where to post, how to ask, and the FAQ. Tap Start the tour to set yourself up.",
+        position: 0,
+        permissionOverwrites: [
+          {
+            id: guild.roles.everyone.id,
+            allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+            deny: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.AddReactions],
+          },
+          { id: me.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageMessages, PermissionFlagsBits.ReadMessageHistory] },
+        ],
+        reason: "Dodo's welcome guide",
+      });
+      this.store.setState(`welcome-made:${guild.id}`, "1");
+      this.store.upsertChannel(ch.id, guild.id, ch.name, "off");
+      this.store.setChannelMode(ch.id, "off");
+      log(`Made #${WELCOME_CHANNEL} in ${guild.name}`);
+    }
+    const posts = welcomePosts({ ids: this.channelIds(guild.id), morningHour: this.config.morningHour, eveningHour: this.config.eveningHour });
+    const old = saved?.channelId === ch.id ? saved.ids : [];
+    const ids: string[] = [];
+    for (const [n, content] of posts.entries()) {
+      const components = n === 0 ? [welcomeButtons(guild.id)] : [];
+      const existing = old[n] ? await ch.messages.fetch(old[n]!).catch(() => null) : null;
+      if (existing) {
+        if (existing.content !== content || n === 0) await existing.edit({ content, components, allowedMentions: { parse: [] } });
+        ids.push(existing.id);
+      } else {
+        // A missing post in the middle means the order broke: start the guide over.
+        for (const id of old.slice(n)) await ch.messages.delete(id).catch(() => {});
+        old.length = n;
+        const sent = await ch.send({ content, components, allowedMentions: { parse: [] } });
+        ids.push(sent.id);
+      }
+    }
+    for (const id of old.slice(posts.length)) await ch.messages.delete(id).catch(() => {});
+    this.store.setState(key, JSON.stringify({ channelId: ch.id, ids }));
+    return ch.id;
+  }
+
+  /** New people get a DM with the tour, so they're set up in two minutes. */
+  private async greetMember(mem: GuildMember): Promise<void> {
+    if (mem.user.bot) return;
+    const welcome = this.channelIds(mem.guild.id).get(WELCOME_CHANNEL);
+    await mem
+      .send({
+        content: `🦤 Hi ${mem.displayName}! I'm Dodo, the memory of **${mem.guild.name}**. Post anything there and I'll file it, summarize links, remind you, and answer questions about it later.${welcome ? `\nThe guide lives in <#${welcome}>.` : ""}\nWant the 1-minute setup?`,
+        components: [welcomeButtons(mem.guild.id)],
+      })
+      .catch(() => {}); // DMs closed: the welcome channel still has the button
+  }
+
+  private async onTourButton(i: ButtonInteraction): Promise<void> {
+    const [, step, choice, guildId] = i.customId.split(":");
+    const guild = this.client.guilds.cache.get(guildId ?? "");
+    if (!guild) return void i.reply({ content: "I can't find that server anymore.", ephemeral: true });
+    const ctx = this.tourContext(guild.id);
+    if (step === "faq") {
+      const items = faq(ctx.ids);
+      return void i.reply({ content: `${items.map((it) => `**${it.q}**\n${it.a}`).join("\n\n")}`.slice(0, 1990), ephemeral: true });
+    }
+    const member = await guild.members.fetch(i.user.id).catch(() => null);
+    if (!member) return void i.reply({ content: "You'll need to be in the server for this.", ephemeral: true });
+    let note = "";
+    if (choice === "basic" || choice === "all") {
+      note = this.startLife(guild, member, choice).replace(" Here's your first one.", "");
+      const clock = localClock(this.config.timezone);
+      await this.postDigest(guild, member.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date).catch((e) => log("first check-in failed:", e));
+    } else if (choice === "games") {
+      this.games.setTracking(guild.id, member.id, true);
+      this.resumeGames(guild, member.id);
+      note = "🎮 Game time is on. `/games week` shows it any time.";
+    }
+    const view = tourStep(Number(step), ctx, note);
+    if (step === "1") await i.reply({ ...view, ephemeral: Boolean(i.guild) });
+    else await i.update(view);
+  }
+
+  /** What's connected and what isn't, each with how to fix it. */
+  private setupChecks(guild: Guild, userId: string): CheckItem[] {
+    const life = this.store.lifeUser(guild.id, userId);
+    return [
+      { ok: this.brain.remaining("fast") > 0, label: "Gemini is answering", fix: "today's free AI is used up; it resets after midnight Pacific" },
+      { ok: this.channelIds(guild.id).has(WELCOME_CHANNEL), label: "Welcome channel and FAQ", fix: "run `/welcome`" },
+      { ok: this.presenceOn, label: "Presence Intent (needed for game time)", fix: "Developer Portal → your app → Bot → turn on Presence Intent → restart Dodo", optional: true },
+      { ok: Boolean(life && life.digest !== "off"), label: "Your check-ins", fix: "`/tour` or `/life start`", optional: true },
+      { ok: this.games.isTracked(guild.id, userId), label: "Your game time", fix: "`/games on`", optional: true },
+      this.calendar
+        ? { ok: Boolean(this.store.calendarFor(guild.id, userId)), label: "Your Google Calendar", fix: "`/calendar connect`", optional: true }
+        : { ok: false, label: "Google Calendar", fix: "not set up on the server (docs/SETUP.md step 5)", optional: true },
+      { ok: Boolean(this.config.connector), label: "Gemini app / Claude connector", fix: "docs/SETUP.md step 6", optional: true },
+    ];
   }
 
   private friendlyError(err: unknown): string {

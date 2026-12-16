@@ -40,7 +40,7 @@ test("save-only content is linked but never sent to the AI", async () => {
     timeZone: "America/Los_Angeles",
   });
   assert.ok(!brain.sentText().includes("diary"), "save-only text leaked to the AI");
-  assert.match(result.text, /\[\[1\]\]\(<https:\/\/discord\.com\/channels\/g\/c-full\//);
+  assert.match(result.text, /\[\[1 · [A-Z][a-z]{2} \d{1,2}\]\]\(<https:\/\/discord\.com\/channels\/g\/c-full\//);
   assert.match(result.text, /save-only/);
 });
 
