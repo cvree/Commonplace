@@ -43,7 +43,8 @@ export function renderDigest(d: DigestRecord, done: Set<string>, skipped: Set<st
     lines.push(`Set up: ${mark(id) || s.emoji} **${s.name}**. ${s.what}`);
   }
   const left = [...d.habits, ...d.due, ...d.setup].filter((id) => !done.has(id) && !skipped.has(id)).length;
-  lines.push(left ? "_Tap what you've done. 📖 shows how._" : "_All done. 🎉_");
+  const hint = d.setup.length ? "_Tap what you've done. Set up walks you through it, step by step._" : "_Tap what you've done. 📖 walks you through any of them._";
+  lines.push(left ? hint : "_All done. 🎉_");
 
   const rows: ActionRowBuilder<ButtonBuilder>[] = [];
   const btn = (id: string, kind: "d" | "s") => {
@@ -59,7 +60,18 @@ export function renderDigest(d: DigestRecord, done: Set<string>, skipped: Set<st
   const reserved = 1 + (d.setup.length ? 1 : 0);
   const checkable = [...d.habits, ...d.due].slice(0, (5 - reserved) * 5);
   for (let i = 0; i < checkable.length; i += 5) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(checkable.slice(i, i + 5).map((id) => btn(id, "d"))));
-  if (d.setup.length) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(d.setup.flatMap((id) => [btn(id, "d"), btn(id, "s")])));
+  // Setups open a private step-by-step walkthrough instead of a bare checkbox.
+  const setupBtn = (id: string) => {
+    const s = system(id)!;
+    const isDone = done.has(id);
+    return new ButtonBuilder()
+      .setCustomId(`life:g:${d.uid}:${id}`)
+      .setLabel(isDone ? short(s) : `Set up ${short(s)}`)
+      .setEmoji(isDone ? "✅" : s.emoji)
+      .setStyle(isDone ? ButtonStyle.Success : ButtonStyle.Primary)
+      .setDisabled(isDone || skipped.has(id));
+  };
+  if (d.setup.length) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(d.setup.flatMap((id) => [setupBtn(id), btn(id, "s")])));
   rows.push(
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder().setCustomId(`life:h:${d.uid}`).setLabel("How").setEmoji("📖").setStyle(ButtonStyle.Secondary),

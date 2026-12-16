@@ -32,6 +32,12 @@ export const commandData = [
     )
     .addSubcommand((s) =>
       s
+        .setName("guide")
+        .setDescription("Walk me through setting up a system, step by step")
+        .addStringOption((o) => o.setName("name").setDescription("Name or number").setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((s) =>
+      s
         .setName("on")
         .setDescription("Turn a system on")
         .addStringOption((o) => o.setName("name").setDescription("Name or number").setRequired(true).setAutocomplete(true)),
