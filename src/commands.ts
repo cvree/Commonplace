@@ -110,4 +110,33 @@ export const commandData = [
     )
     .addSubcommand((s) => s.setName("disconnect").setDescription("Stop reading or adding to your calendar"))
     .addSubcommand((s) => s.setName("week").setDescription("Show your next 7 days")),
+  new SlashCommandBuilder()
+    .setName("help")
+    .setDescription("Ask how Dodo works, in plain words")
+    .addStringOption((o) => o.setName("question").setDescription('e.g. "how do I fix a wrong filing?"')),
+  new SlashCommandBuilder()
+    .setName("welcome")
+    .setDescription("Create or refresh the #welcome-to-dodo channel with the guide and FAQ")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder()
+    .setName("tour")
+    .setDescription("The 1-minute setup: check-ins, game time, calendar"),
+  new SlashCommandBuilder()
+    .setName("games")
+    .setDescription("Track how long you play (only you see it)")
+    .addSubcommand((s) => s.setName("on").setDescription("Start noting when Discord shows you playing a game"))
+    .addSubcommand((s) => s.setName("off").setDescription("Stop tracking (keeps what's saved)"))
+    .addSubcommand((s) =>
+      s
+        .setName("week")
+        .setDescription("Your game time")
+        .addIntegerOption((o) => o.setName("days").setDescription("How far back (default 7)").setMinValue(1).setMaxValue(365)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("limit")
+        .setDescription("Get a DM after playing one game this long")
+        .addIntegerOption((o) => o.setName("minutes").setDescription("0 turns it off").setRequired(true).setMinValue(0).setMaxValue(720)),
+    )
+    .addSubcommand((s) => s.setName("forget").setDescription("Delete all your saved game time")),
 ].map((c) => c.toJSON());

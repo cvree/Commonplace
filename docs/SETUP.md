@@ -21,6 +21,7 @@ Extras, whenever you want them:
    - Optional: set the bot's icon and banner here.
    - Click **Reset Token** → **Yes, do it!** → **Copy**. This is your `DISCORD_TOKEN`. Discord shows it only once, and anyone with it controls the bot.
    - Scroll to **Privileged Gateway Intents** and turn on **both** **Server Members Intent** and **Message Content Intent**.
+   - Optional: also turn on **Presence Intent** if anyone wants game time tracked (`/games on`). Without it Dodo starts fine and game time just waits.
    - Ignore the **Bot Permissions** checkboxes below them: they only build a number, and the invite link in step 4 already has it.
    - Click **Save Changes** in the bar at the bottom.
 3. Left menu → **OAuth2** → copy the **Client ID**.
@@ -134,10 +135,11 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 
 ## First run in Discord
 
-1. Type `/setup`. The bot shows how it would organize the server into life areas (💪 Body, 💛 Heart, 🧠 Mind, 👥 People, 💼 Work, 💵 Money, 🏠 Home, plus 🧭 HQ and 🎯 Goals). It sorts the channels you already have, puts quiet ones in an archive, and adds only what's missing. Nothing is deleted, and who can see each channel doesn't change. Tap **Do it**. Changed your mind? Tap **Undo**.
-2. Each person taps **Start all 52** on the card in **#today** to turn on their life systems. Check-ins arrive every morning and evening. See [LIFE.md](LIFE.md).
-3. Post anything, anywhere. Watch for the reaction (🎬 💬 🎁 🧴 ⏰ …). That means it's filed.
-4. Ask in **#ask**, @mention the bot, or DM it: "what gift ideas do I have for mom?"
+1. Dodo makes a read-only **#welcome-to-dodo** channel the first time it starts, with the guide, the FAQ and a **Start the tour** button (a 1-minute setup: check-ins, game time, calendar). New members get the tour by DM. Deleted it? `/welcome` brings it back.
+2. Type `/setup`. The bot shows how it would organize the server into life areas (💪 Body, 💛 Heart, 🧠 Mind, 👥 People, 💼 Work, 💵 Money, 🏠 Home, plus 🧭 HQ and 🎯 Goals). It sorts the channels you already have, puts quiet ones in an archive, and adds only what's missing. Nothing is deleted, and who can see each channel doesn't change. Tap **Do it**. Changed your mind? Tap **Undo**.
+3. Each person taps **Start all 52** on the card in **#today** to turn on their life systems. Check-ins arrive every morning and evening. See [LIFE.md](LIFE.md).
+4. Post anything, anywhere. Watch for the reaction (🎬 💬 🎁 🧴 ⏰ …). That means it's filed.
+5. Ask in **#ask**, @mention the bot, or DM it: "what gift ideas do I have for mom?" Time words work: "what did I save last weekend?"
 
 ### Everyday controls (no commands needed)
 | You want to… | Do this |
@@ -152,6 +154,8 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 
 ### Optional commands
 `/setup` or `/garden plan` organize the server · `/optimize` redesign it around the channels you use most · `/garden undo` put it back · `/life board` your 52 systems · `/life system` how one works · `/life checkins` DMs or pause · `/birthday` save a birthday · `/birthdays` list them · `/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
+
+Getting started and game time: `/help` ask how anything works · `/tour` the 1-minute setup · `/welcome` make or refresh the guide channel · `/games on`, `off`, `week`, `limit`, `forget` your game time (only you see it). `/status` also shows a setup checklist.
 
 ### Things it picks up on its own
 - **Photos:** a skin selfie, a screenshot of a quote, a product label. The bot looks at it and files it by what's in it.
@@ -186,4 +190,5 @@ Each channel has a mode:
 | Reels only get a short summary | Instagram often blocks servers. Optional: export Instagram cookies from a logged-in browser to a `cookies.txt` file on the server and set `YT_DLP_COOKIES=/home/you/dodo/cookies.txt`. Use a cookies file only from your own account, and know Instagram may flag automated access. |
 | Lists don't pin | Give the bot's role **Pin Messages** in Server Settings → Roles |
 | Tidy-up says some steps didn't work | Give the bot's role **Manage Channels** and **Manage Roles**, and drag it above other roles in Server Settings → Roles |
+| Game time shows nothing | Turn on **Presence Intent** (step 1.2) and restart; `/status` shows whether it's on. Each person also needs Discord's **Settings → Activity Privacy → Share your detected activities** on, and `/games on`. |
 | No check-ins | Did you tap **Start** in #today (or run `/life start`)? Check-ins come at `MORNING_HOUR` and `EVENING_HOUR` in your `TIMEZONE`. |
