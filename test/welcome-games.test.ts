@@ -4,7 +4,7 @@ import { Store } from "../src/db.js";
 import { answerQuestion, linkCitations } from "../src/answer.js";
 import { timeRange, startOfLocalDay, whenLabel } from "../src/when.js";
 import { GameLog, MIN_SESSION_MS, STALE_MS, duration, gameSummary, playingFrom, totalsByGame } from "../src/games.js";
-import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, splitPost, tourStep, welcomePosts } from "../src/welcome.js";
+import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, splitPost, welcomeButtons, welcomePosts } from "../src/welcome.js";
 import { defaultModeFor, HQ_CHANNELS } from "../src/collections.js";
 import { FakeBrain, addMessage, freshStore } from "./helpers.js";
 
@@ -191,15 +191,11 @@ test("welcome posts fit in Discord messages and link real channels", () => {
   assert.equal(splitPost("a".repeat(50) + "\n\n" + "b".repeat(50), 60).length, 2);
 });
 
-test("tour buttons carry the server so the tour works in DMs", () => {
-  const ctx = { guildId: "G1", ids: new Map(), calendarReady: false, presenceOn: false, morningHour: 8, eveningHour: 21 };
-  const one = tourStep(1, ctx);
-  const ids = one.components[0]!.components.map((b) => (b.toJSON() as { custom_id: string }).custom_id);
-  assert.deepEqual(ids, ["tour:2:basic:G1", "tour:2:all:G1", "tour:2:skip:G1"]);
-  assert.match(tourStep(2, ctx).content, /Presence Intent/);
-  assert.doesNotMatch(tourStep(2, { ...ctx, presenceOn: true }).content, /Presence Intent/);
-  assert.match(tourStep(3, ctx, "✅ done").content, /^✅ done/);
-  assert.equal(tourStep(4, ctx).components.length, 0);
+test("the welcome button opens the guide for the right server, and /help points new people to it", () => {
+  const ids = welcomeButtons("G1").components.map((b) => (b.toJSON() as { custom_id: string }).custom_id);
+  assert.deepEqual(ids, ["gd:start:G1", "tour:faq:go:G1"]);
+  assert.equal(findFaq("how do I get started?")[0]?.q, "How do I get set up?");
+  assert.equal(findFaq("is there a tutorial")[0]?.q, "How do I get set up?");
 });
 
 test("the welcome channel is Dodo's own: off mode, kept in HQ", () => {

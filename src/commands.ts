@@ -125,8 +125,30 @@ export const commandData = [
     .setDescription("Create or refresh the #welcome-to-dodo channel with the guide and FAQ")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
   new SlashCommandBuilder()
+    .setName("guide")
+    .setDescription("Walk me through everything Dodo does, and set it up with me as we go")
+    .addStringOption((o) =>
+      o
+        .setName("step")
+        .setDescription("Jump straight to one part")
+        .addChoices(
+          { name: "saving things", value: "save" },
+          { name: "finding things again", value: "ask" },
+          { name: "reminders", value: "remind" },
+          { name: "links, photos and numbers", value: "more" },
+          { name: "daily check-ins and habits", value: "checkins" },
+          { name: "birthdays", value: "birthdays" },
+          { name: "game time", value: "games" },
+          { name: "phone screen time", value: "screen" },
+          { name: "Google Calendar", value: "calendar" },
+          { name: "your day on one page", value: "day" },
+          { name: "who sees what", value: "privacy" },
+          { name: "tidy up the server", value: "server" },
+        ),
+    ),
+  new SlashCommandBuilder()
     .setName("tour")
-    .setDescription("The 1-minute setup: check-ins, game time, calendar"),
+    .setDescription("Same as /guide: the step-by-step walkthrough"),
   new SlashCommandBuilder()
     .setName("games")
     .setDescription("Track how long you play (only you see it)")
