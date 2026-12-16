@@ -40,6 +40,8 @@ import {
   renderGarden,
   takeSnapshot,
   undoGarden,
+  ARCHIVE,
+  type ApplyResult,
   type GardenPlan,
   type Member,
   type Snapshot,
@@ -48,6 +50,7 @@ import { SYSTEMS, findSystem, playbook, system } from "./life/systems.js";
 import { addDays, digestFor, scorecard, type Slot } from "./life/schedule.js";
 import { birthdayLabel, packingList, parseBirthday, renderBoard, renderDigest, startCard, systemLine, upcomingBirthdays, type DigestRecord } from "./life/ui.js";
 import { commandData } from "./commands.js";
+import { GUIDE_CHANNEL, WINDOW_DAYS, channelIntro, channelRank, planOptimize, renderGuide, renderOptimize, sectionBlurb, type GuideSection, type OptimizePlan } from "./optimize.js";
 import { discordTime, localClock, nextRepeat, type Repeat } from "./time.js";
 import { describeImages, imageAttachments } from "./media.js";
 import { chartPng, toSeries } from "./charts.js";
@@ -73,6 +76,8 @@ function isStorable(ch: GuildBasedChannel): boolean {
 
 export class Dodo implements ConnectorBackend {
   readonly client: Client;
+  /** Servers being reorganized right now, so a double tap can't run two at once. */
+  private reorganizing = new Set<string>();
   private queue: string[] = [];
   private queueTimer: NodeJS.Timeout | null = null;
   private dirtyLists = new Set<string>(); // "guildId:collection"
@@ -745,6 +750,8 @@ export class Dodo implements ConnectorBackend {
         await this.onLifeButton(i);
       } else if (kind === "garden") {
         await this.onGardenButton(i, action!);
+      } else if (kind === "opt") {
+        await this.onOptimizeButton(i, action!, arg === "everyone" ? "everyone" : "me");
       }
       return;
     }
@@ -770,6 +777,12 @@ export class Dodo implements ConnectorBackend {
         }
         await i.deferReply({ ephemeral: true });
         await i.editReply(await this.gardenPreview(guild));
+        return;
+      }
+      case "optimize": {
+        await i.deferReply({ ephemeral: true }); // reading the server takes longer than Discord's 3 seconds
+        const want = i.options.getString("for") === "everyone" ? "everyone" : "me";
+        await i.editReply(await this.optimizePreview(guild, i.user.id, want));
         return;
       }
       case "life":
@@ -1158,6 +1171,13 @@ export class Dodo implements ConnectorBackend {
 
   /** Plan a tidy-up. Channel names the rules can't place get one AI guess (names only, never messages). */
   private async makePlan(guild: Guild): Promise<{ plan: GardenPlan; members: Member[]; names: Map<string, string> }> {
+    const { channels, categories, members, guesses } = await this.readForPlan(guild);
+    const plan = planGarden(channels, categories, members, { quietDays: this.config.quietDays, guesses });
+    return { plan, members, names: new Map(channels.map((c) => [c.id, c.name])) };
+  }
+
+  /** The live server plus AI guesses for channel names the rules can't place. */
+  private async readForPlan(guild: Guild) {
     const modes = new Map(this.store.channels(guild.id).map((c) => [c.id, c.mode]));
     const { channels, categories, members } = await readServer(guild, modes);
     const catName = new Map(categories.map((c) => [c.id, c.name]));
@@ -1187,8 +1207,7 @@ export class Dodo implements ConnectorBackend {
         log("couldn't guess channel areas:", (err as Error).message);
       }
     }
-    const plan = planGarden(channels, categories, members, { quietDays: this.config.quietDays, guesses });
-    return { plan, members, names: new Map(channels.map((c) => [c.id, c.name])) };
+    return { channels, categories, members, guesses };
   }
 
   private async gardenPreview(guild: Guild): Promise<{ content: string; components: ActionRowBuilder<ButtonBuilder>[] }> {
@@ -1222,8 +1241,15 @@ export class Dodo implements ConnectorBackend {
       return;
     }
     if (action !== "apply" && action !== "keep") return;
-    await i.update({ content: "🔨 Organizing… this takes a minute.", components: [] });
-    const summary = await this.organize(i.guild, action === "apply");
+    if (this.reorganizing.has(i.guild.id)) return void i.reply({ content: "I'm already reorganizing this server. Give me a minute.", ephemeral: true });
+    this.reorganizing.add(i.guild.id);
+    let summary: string;
+    try {
+      await i.update({ content: "🔨 Organizing… this takes a minute.", components: [] });
+      summary = await this.organize(i.guild, action === "apply");
+    } finally {
+      this.reorganizing.delete(i.guild.id);
+    }
     await i.editReply({ content: summary.split("\n")[0]! });
     const undo = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder().setCustomId("garden:undo").setLabel("Undo").setEmoji("↩️").setStyle(ButtonStyle.Secondary),
@@ -1246,10 +1272,35 @@ export class Dodo implements ConnectorBackend {
     await guild.channels.fetch();
     const snap: Snapshot = takeSnapshot(guild);
     const snapId = this.store.saveSnapshot(guild.id, JSON.stringify(snap));
-    const result = await applyGarden(guild, plan, members, { archive }, snap);
-    this.store.updateSnapshot(snapId, JSON.stringify(snap));
+    let result: ApplyResult;
+    try {
+      result = await applyGarden(guild, plan, members, { archive }, snap);
+      this.recordLayout(guild, plan, archive, result);
+      if (this.guideChannel(guild)) await this.refreshGuide(guild, snap).catch((e) => log("guide error", e));
+    } finally {
+      this.store.updateSnapshot(snapId, JSON.stringify(snap));
+    }
+    const parts = [
+      result.moved && `moved ${result.moved}`,
+      result.archived && `archived ${result.archived}`,
+      result.created.length && `added ${result.created.length}`,
+      plan.renames.length && `renamed ${plan.renames.length}`,
+    ].filter(Boolean);
+    const lines = [`✨ Organized by life area: ${parts.join(", ") || "small tidy-ups"}. Who can see what didn't change.`];
+    lines.push(...this.errorLines(result.errors));
+    return lines.join("\n").slice(0, 1990);
+  }
 
-    // Remember where everything went, so filing prefers the right channel.
+  private errorLines(errors: string[]): string[] {
+    if (!errors.length) return [];
+    return [
+      `⚠️ ${errors.length} step${errors.length === 1 ? "" : "s"} didn't work (the bot may need the Manage Channels, Manage Roles and Pin Messages permissions):`,
+      ...errors.slice(0, 5).map((e) => `• ${e}`),
+    ];
+  }
+
+  /** Remember where everything went, so filing prefers the right channel. */
+  private recordLayout(guild: Guild, plan: GardenPlan, archive: boolean, result: ApplyResult): void {
     const archived = new Map(plan.archives.map((a) => [a.channelId, a.section]));
     const areaFor = (section: string, coll: string | null) => (section.startsWith("private:") ? areaOfCollection(coll) : section);
     for (const p of plan.placements) {
@@ -1264,18 +1315,6 @@ export class Dodo implements ConnectorBackend {
       this.store.setChannelCollection(c.id, c.collection);
       this.store.setChannelPlace(c.id, areaFor(c.section, c.collection), c.section.startsWith("private:") ? c.section.slice(8) : null);
     }
-    const parts = [
-      result.moved && `moved ${result.moved}`,
-      result.archived && `archived ${result.archived}`,
-      result.created.length && `added ${result.created.length}`,
-      plan.renames.length && `renamed ${plan.renames.length}`,
-    ].filter(Boolean);
-    const lines = [`✨ Organized by life area: ${parts.join(", ") || "small tidy-ups"}. Who can see what didn't change.`];
-    if (result.errors.length) {
-      lines.push(`⚠️ ${result.errors.length} step${result.errors.length === 1 ? "" : "s"} didn't work (the bot may need the Manage Channels and Manage Roles permissions):`);
-      lines.push(...result.errors.slice(0, 5).map((e) => `• ${e}`));
-    }
-    return lines.join("\n").slice(0, 1990);
   }
 
   private async undoLayout(guild: Guild): Promise<string> {
@@ -1292,6 +1331,161 @@ export class Dodo implements ConnectorBackend {
     }
     const when = new Date(snap.at).toISOString().slice(0, 10);
     return `↩️ Put the server back the way it was on ${when}.${errors.length ? `\n⚠️ Some steps didn't work:\n${errors.slice(0, 5).map((e) => `• ${e}`).join("\n")}` : ""}`;
+  }
+
+  // ───────────────────────── optimizer ─────────────────────────
+
+  /** Plan a redesign around the channels someone uses most (or everyone, or everyone when they've barely posted). */
+  private async makeOptimizePlan(guild: Guild, userId: string, want: "me" | "everyone"): Promise<{ plan: OptimizePlan; members: Member[]; names: Map<string, string> }> {
+    const { channels, categories, members, guesses } = await this.readForPlan(guild);
+    const since = Date.now() - WINDOW_DAYS * DAY;
+    const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+    let basis: "you" | "everyone" = want === "me" ? "you" : "everyone";
+    let counts = basis === "you" ? this.store.authorMessageCountsSince(guild.id, userId, since) : new Map<string, number>();
+    if (basis === "everyone" || sum(counts) < 20) {
+      basis = "everyone";
+      counts = this.store.messageCountsSince(guild.id, since);
+    }
+    const topics = new Map<string, string | null>();
+    for (const c of channels) {
+      const live = guild.channels.cache.get(c.id);
+      topics.set(c.id, live && "topic" in live ? ((live.topic as string | null) ?? null) : null);
+    }
+    const plan = planOptimize({ channels, categories, members, topics, counts, basis, garden: { quietDays: this.config.quietDays, guesses } });
+    return { plan, members, names: new Map(channels.map((c) => [c.id, c.name])) };
+  }
+
+  private async optimizePreview(guild: Guild, userId: string, want: "me" | "everyone"): Promise<{ content: string; components: ActionRowBuilder<ButtonBuilder>[] }> {
+    const { plan, members, names } = await this.makeOptimizePlan(guild, userId, want);
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`opt:apply:${want}`).setLabel("Redesign it").setEmoji("🚀").setStyle(ButtonStyle.Primary),
+      ...(plan.garden.archives.length
+        ? [new ButtonBuilder().setCustomId(`opt:keep:${want}`).setLabel("Redesign, but don't archive").setStyle(ButtonStyle.Secondary)]
+        : []),
+      new ButtonBuilder().setCustomId("opt:cancel").setLabel("Cancel").setStyle(ButtonStyle.Secondary),
+    );
+    return { content: renderOptimize(plan, members, names), components: [row] };
+  }
+
+  private async onOptimizeButton(i: ButtonInteraction, action: string, want: "me" | "everyone"): Promise<void> {
+    if (!i.guild) return;
+    if (!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
+      return void i.reply({ content: "Only someone who can manage channels can do that.", ephemeral: true });
+    }
+    if (action === "cancel") return void i.update({ content: "No changes made.", components: [] });
+    if (action !== "apply" && action !== "keep") return;
+    if (this.reorganizing.has(i.guild.id)) return void i.reply({ content: "I'm already reorganizing this server. Give me a minute.", ephemeral: true });
+    this.reorganizing.add(i.guild.id);
+    let summary: string;
+    try {
+      await i.update({ content: "🔨 Redesigning the server… this takes a minute or two.", components: [] });
+      summary = await this.optimize(i.guild, i.user.id, want, action === "apply");
+    } finally {
+      this.reorganizing.delete(i.guild.id);
+    }
+    await i.editReply({ content: summary.split("\n")[0]! });
+    const undo = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId("garden:undo").setLabel("Undo").setEmoji("↩️").setStyle(ButtonStyle.Secondary),
+    );
+    const here = i.channel?.isSendable() ? i.channel : null;
+    await here?.send({ content: summary, components: [undo], allowedMentions: { parse: [] } });
+  }
+
+  /** Carry out the redesign: the gardener's moves, then topics, intros for new channels, and the server guide. */
+  private async optimize(guild: Guild, userId: string, want: "me" | "everyone", archive: boolean): Promise<string> {
+    const { plan, members } = await this.makeOptimizePlan(guild, userId, want);
+    await guild.channels.fetch();
+    const snap: Snapshot = takeSnapshot(guild);
+    const snapId = this.store.saveSnapshot(guild.id, JSON.stringify(snap));
+    let result: ApplyResult;
+    let topics = 0;
+    try {
+      result = await applyGarden(guild, plan.garden, members, { archive, rank: channelRank(plan) }, snap);
+      this.recordLayout(guild, plan.garden, archive, result);
+      this.store.updateSnapshot(snapId, JSON.stringify(snap));
+
+      for (const t of plan.topics) {
+        const ch = guild.channels.cache.get(t.channelId);
+        if (!ch || !("setTopic" in ch)) continue;
+        try {
+          await (ch as unknown as { setTopic(topic: string, reason?: string): Promise<unknown> }).setTopic(t.topic, "Dodo optimizer");
+          topics++;
+        } catch (err) {
+          result.errors.push(`topic for #${t.name}: ${(err as Error).message}`);
+        }
+      }
+      for (const c of result.created) {
+        if (c.name === GUIDE_CHANNEL) continue;
+        const ch = guild.channels.cache.get(c.id);
+        const topic = plan.garden.creates.find((x) => x.name === c.name)?.topic ?? "";
+        if (!ch?.isSendable()) continue;
+        try {
+          const msg = await ch.send({ content: channelIntro(c.name, c.collection, topic), allowedMentions: { parse: [] } });
+          snap.posts!.push({ channelId: ch.id, messageId: msg.id });
+          await msg.pin("Dodo optimizer").catch(() => undefined);
+        } catch (err) {
+          result.errors.push(`intro in #${c.name}: ${(err as Error).message}`);
+        }
+      }
+      await this.refreshGuide(guild, snap).catch((err) => result.errors.push(`server guide: ${(err as Error).message}`));
+    } finally {
+      this.store.updateSnapshot(snapId, JSON.stringify(snap));
+    }
+
+    const parts = [
+      result.moved && `moved ${result.moved}`,
+      result.archived && `archived ${result.archived}`,
+      result.created.length && `added ${result.created.length}`,
+      plan.garden.renames.length && `renamed ${plan.garden.renames.length}`,
+      topics && `wrote ${topics} topic${topics === 1 ? "" : "s"}`,
+    ].filter(Boolean);
+    const top = plan.ranking.filter((r) => !r.section.startsWith("private:")).slice(0, 3);
+    const guide = this.guideChannel(guild);
+    const lines = [
+      `🚀 Redesigned around what you use: ${parts.join(", ") || "small tidy-ups"}. Who can see what didn't change.`,
+      top.length ? `Busiest areas are now at the top. ${guide ? `The map is pinned in <#${guide.id}>.` : ""}` : "",
+      ...this.errorLines(result.errors),
+    ].filter(Boolean);
+    return lines.join("\n").slice(0, 1990);
+  }
+
+  private guideChannel(guild: Guild) {
+    return guild.channels.cache.find((c) => c.type === ChannelType.GuildText && c.name === GUIDE_CHANNEL) ?? null;
+  }
+
+  /** Write (or update) the pinned server map in #server-guide. Public sections only. */
+  private async refreshGuide(guild: Guild, snap?: Snapshot): Promise<void> {
+    const guideCh = this.guideChannel(guild);
+    if (!guideCh || guideCh.type !== ChannelType.GuildText) return;
+    const everyone = guild.roles.everyone;
+    const isPublic = (c: GuildBasedChannel) => c.permissionsFor(everyone)?.has(PermissionFlagsBits.ViewChannel) !== false;
+    const cats = [...guild.channels.cache.filter((c) => c.type === ChannelType.GuildCategory).values()].sort((a, b) => a.position - b.position);
+    const sections: GuideSection[] = [];
+    for (const cat of cats) {
+      if (!isPublic(cat)) continue;
+      if (cat.name === ARCHIVE) {
+        sections.push({ name: cat.name, blurb: null, channels: [], archive: true });
+        continue;
+      }
+      const kids = [...guild.channels.cache.filter((c) => c.parentId === cat.id && c.id !== guideCh.id && isPublic(c)).values()]
+        .filter((c) => c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement || c.type === ChannelType.GuildForum)
+        .sort((a, b) => ("position" in a ? a.position : 0) - ("position" in b ? b.position : 0));
+      sections.push({ name: cat.name, blurb: sectionBlurb(cat.name), channels: kids.map((c) => ({ id: c.id, topic: "topic" in c ? ((c.topic as string | null) ?? null) : null })) });
+    }
+    const content = renderGuide(sections);
+    const key = `guide:${guild.id}`;
+    const known = this.store.getState(key);
+    if (known) {
+      const old = await guideCh.messages.fetch(known).catch(() => null);
+      if (old) {
+        await old.edit({ content, allowedMentions: { parse: [] } });
+        return;
+      }
+    }
+    const msg = await guideCh.send({ content, allowedMentions: { parse: [] } });
+    this.store.setState(key, msg.id);
+    snap?.posts?.push({ channelId: guideCh.id, messageId: msg.id });
+    await msg.pin("Dodo server guide").catch(() => undefined);
   }
 
   /** On the 1st of each month: if the gardener has ideas, say so (the preview is one tap away). */

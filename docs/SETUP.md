@@ -151,7 +151,7 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 | Find something | Ask in #ask or DM the bot. Answers link to the original message. |
 
 ### Optional commands
-`/setup` or `/garden plan` organize the server · `/garden undo` put it back · `/life board` your 52 systems · `/life system` how one works · `/life checkins` DMs or pause · `/birthday` save a birthday · `/birthdays` list them · `/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
+`/setup` or `/garden plan` organize the server · `/optimize` redesign it around the channels you use most · `/garden undo` put it back · `/life board` your 52 systems · `/life system` how one works · `/life checkins` DMs or pause · `/birthday` save a birthday · `/birthdays` list them · `/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
 
 ### Things it picks up on its own
 - **Photos:** a skin selfie, a screenshot of a quote, a product label. The bot looks at it and files it by what's in it.
