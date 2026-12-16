@@ -17,6 +17,7 @@ import {
   type GuildMember,
   type Interaction,
   type Message,
+  type ModalSubmitInteraction,
   type PartialMessage,
   type SendableChannels,
 } from "discord.js";
@@ -29,6 +30,7 @@ import { triage, planFor, type TriageInput, type TriageItem } from "./triage.js"
 import { extractUrls, platformOf, renderSummary, summarizeLink, worthSummarizing } from "./links.js";
 import { answerQuestion, jumpLink, searchQuery, splitByAudience } from "./answer.js";
 import { renderList } from "./lists.js";
+import { askModal, billChecklist, guideFor, guidePath, listLines, nextDaily, nextMonthly, parseBills, parseBirthdayLines, parseTime, renderWalkthrough, timeLabel, type Ask } from "./life/guides.js";
 import { weeklyReview } from "./review.js";
 import {
   applyGarden,
@@ -47,7 +49,7 @@ import {
   type Snapshot,
 } from "./garden.js";
 import { SYSTEMS, findSystem, playbook, system } from "./life/systems.js";
-import { addDays, digestFor, scorecard, type Slot } from "./life/schedule.js";
+import { SMALL_START, addDays, digestFor, needsSetup, nextSuggestion, scorecard, startsWithSetup, type Slot } from "./life/schedule.js";
 import { birthdayLabel, packingList, parseBirthday, renderBoard, renderDigest, startCard, systemLine, upcomingBirthdays, type DigestRecord } from "./life/ui.js";
 import { commandData } from "./commands.js";
 import { GUIDE_CHANNEL, WINDOW_DAYS, channelIntro, channelRank, planOptimize, renderGuide, renderOptimize, sectionBlurb, type GuideSection, type OptimizePlan } from "./optimize.js";
@@ -794,6 +796,7 @@ export class Dodo implements ConnectorBackend {
       }
       return;
     }
+    if (i.isModalSubmit() && i.customId.startsWith("life:m:")) return this.onGuideModal(i);
     if (!i.isChatInputCommand() || !i.guild) return;
     try {
       await this.runCommand(i);
@@ -958,6 +961,9 @@ export class Dodo implements ConnectorBackend {
 
   // ───────────────────────── life systems ─────────────────────────
 
+  /** Check-ins being posted right now, so two quick taps can't post two. */
+  private postingDigest = new Set<string>();
+
   private today(): string {
     return localClock(this.config.timezone).date;
   }
@@ -1062,7 +1068,17 @@ export class Dodo implements ConnectorBackend {
     const u = this.store.lifeUser(guild.id, userId);
     const member = guild.members.cache.get(userId);
     if (!u || u.digest === "off" || !member) return;
-    const d = digestFor(slot, this.store.lifeStates(guild.id, userId), day, u.start_day);
+    const states = this.store.lifeStates(guild.id, userId);
+    const d = digestFor(slot, states, day, u.start_day, 2, this.setUpIds(guild.id, userId));
+    let suggest: string | undefined;
+    if (slot === "morning") {
+      const key = `life-suggest:${guild.id}:${userId}`;
+      const pick = nextSuggestion(states, this.store.lifeLogs(guild.id, userId, addDays(day, -8)), day, u.start_day, this.store.getState(key));
+      if (pick) {
+        suggest = pick.id;
+        this.store.setState(key, day); // offered at most once a week, tapped or not
+      }
+    }
     if (!d.habits.length && !d.due.length && !d.setup.length) return;
     const todayId = u.digest === "today" ? this.namedChannel(guild.id, "today") : null;
     const todayCh = todayId ? this.client.channels.cache.get(todayId) : null;
@@ -1076,29 +1092,76 @@ export class Dodo implements ConnectorBackend {
       habits: d.habits.map((s) => s.id),
       due: d.due.map((s) => s.id),
       setup: d.setup.map((s) => s.id),
+      ...(suggest ? { suggest } : {}),
     };
-    const view = renderDigest(rec, new Set(), new Set());
-    const sent = todayCh?.isSendable()
-      ? await todayCh.send({ ...view, allowedMentions: { users: [userId] } })
-      : await member.send(view).catch(() => null);
-    if (sent) this.store.setState(`digest:${sent.id}`, JSON.stringify(rec));
+    // One check-in per person per slot per day. Tapping Start again, or Start landing in the check-in hour,
+    // used to post a second (and third) copy; now the first one is redrawn in place instead.
+    const slotKey = `digest-for:${guild.id}:${userId}:${day}:${slot}`;
+    if (this.postingDigest.has(slotKey)) return;
+    this.postingDigest.add(slotKey);
+    try {
+      const prev = this.store.getState(slotKey);
+      if (prev) {
+        const [channelId, messageId] = prev.split(":") as [string, string];
+        const old = await this.fetchMessage(channelId, messageId);
+        if (old) {
+          const keep = JSON.parse(this.store.getState(`digest:${old.id}`) ?? "null") as DigestRecord | null;
+          const merged: DigestRecord = { ...rec, mention: keep?.mention ?? rec.mention, suggest: rec.suggest ?? keep?.suggest };
+          this.store.setState(`digest:${old.id}`, JSON.stringify(merged));
+          await old.edit({ ...this.digestView(merged), allowedMentions: { parse: [] } });
+          return;
+        }
+      }
+      const view = this.digestView(rec);
+      const sent = todayCh?.isSendable()
+        ? await todayCh.send({ ...view, allowedMentions: { users: [userId] } })
+        : await member.send(view).catch(() => null);
+      if (sent) {
+        this.store.setState(`digest:${sent.id}`, JSON.stringify(rec));
+        this.store.setState(slotKey, `${sent.channelId}:${sent.id}`);
+      }
+    } finally {
+      this.postingDigest.delete(slotKey);
+    }
+  }
+
+  /** Redraw today's check-ins for one person, after something got checked off elsewhere. */
+  private async refreshDigests(guildId: string, userId: string): Promise<void> {
+    for (const slot of ["morning", "evening"] as const) {
+      const prev = this.store.getState(`digest-for:${guildId}:${userId}:${this.today()}:${slot}`);
+      if (!prev) continue;
+      const [channelId, messageId] = prev.split(":") as [string, string];
+      const raw = this.store.getState(`digest:${messageId}`);
+      const msg = raw ? await this.fetchMessage(channelId, messageId) : null;
+      if (msg && raw) await msg.edit({ ...this.digestView(JSON.parse(raw) as DigestRecord), allowedMentions: { parse: [] } }).catch(() => {});
+    }
   }
 
   private digestView(rec: DigestRecord) {
     const logs = this.store.lifeLogs(rec.guild, rec.uid, rec.day).filter((l) => l.day === rec.day);
     const done = new Set(logs.filter((l) => l.result === "done").map((l) => l.system_id));
     const skipped = new Set(logs.filter((l) => l.result === "skip").map((l) => l.system_id));
-    return renderDigest(rec, done, skipped);
+    const states = this.store.lifeStates(rec.guild, rec.uid);
+    const setUp = this.setUpIds(rec.guild, rec.uid);
+    const fresh = new Set([...rec.habits, ...rec.due].filter((id) => needsSetup(system(id)!, states.get(id), setUp)));
+    return renderDigest(rec, done, skipped, fresh);
+  }
+
+  /** Systems whose walkthrough this person finished (or said they already had). */
+  private setUpIds(guildId: string, userId: string): Set<string> {
+    return new Set(SYSTEMS.filter((s) => this.store.getState(`setup:${guildId}:${userId}:${s.id}`)).map((s) => s.id));
   }
 
   /** Turn someone's systems on: all 52, or the 12 basics. */
-  private startLife(guild: Guild, member: GuildMember, which: "all" | "basic"): string {
+  private startLife(guild: Guild, member: GuildMember, which: "all" | "basic" | "small"): string {
     const fresh = !this.store.lifeUser(guild.id, member.id);
     this.store.setLifeUser(guild.id, member.id, member.displayName, this.today());
-    for (const s of SYSTEMS) this.store.setSystemOn(guild.id, member.id, s.id, which === "all" || Boolean(s.basic));
-    const n = which === "all" ? 52 : SYSTEMS.filter((s) => s.basic).length;
+    const pick = (s: (typeof SYSTEMS)[number]) => (which === "all" ? true : which === "basic" ? Boolean(s.basic) : SMALL_START.includes(s.id));
+    for (const s of SYSTEMS) this.store.setSystemOn(guild.id, member.id, s.id, pick(s));
+    const n = SYSTEMS.filter(pick).length;
     const where = this.namedChannel(guild.id, "today");
-    return `${fresh ? "🚀" : "🔁"} ${n} systems on. Check-ins come at ${this.config.morningHour}:00 and ${this.config.eveningHour}:00${where ? ` in <#${where}>` : " by DM"}. Here's your first one.`;
+    const more = which === "all" ? "" : " Once they stick, I'll suggest one more each week.";
+    return `${fresh ? "🚀" : "🔁"} ${n} ${which === "small" ? "habits" : "systems"} on. Check-ins come at ${this.config.morningHour}:00 and ${this.config.eveningHour}:00${where ? ` in <#${where}>` : " by DM"}. Anything new walks you through setting it up.${more} Here's your first one.`;
   }
 
   private async onLifeButton(i: ButtonInteraction): Promise<void> {
@@ -1106,12 +1169,14 @@ export class Dodo implements ConnectorBackend {
     if (action === "start") {
       if (!i.guild) return;
       const member = await i.guild.members.fetch(i.user.id);
-      await i.reply({ content: this.startLife(i.guild, member, a === "all" ? "all" : "basic"), ephemeral: true });
+      await i.reply({ content: this.startLife(i.guild, member, a === "all" ? "all" : a === "small" ? "small" : "basic"), ephemeral: true });
       const clock = localClock(this.config.timezone);
       await this.postDigest(i.guild, i.user.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date);
       return;
     }
     if (i.user.id !== a) return void i.reply({ content: "That check-in is someone else's. Tap your own 🙂", ephemeral: true });
+    if (action?.startsWith("g")) return this.onGuideButton(i);
+    if (action === "add" || action === "no") return this.onSuggestButton(i, action, b);
     const raw = this.store.getState(`digest:${i.message.id}`);
     const rec = raw ? (JSON.parse(raw) as DigestRecord) : null;
     const guildId = rec?.guild ?? i.guildId;
@@ -1119,10 +1184,23 @@ export class Dodo implements ConnectorBackend {
 
     if (action === "b") return void i.reply({ embeds: [this.boardEmbed(guildId, i.user.id)], ephemeral: true });
     if (action === "h") {
+      this.store.setState(`guide-guild:${i.user.id}`, guildId);
       const ids = rec ? [...rec.habits, ...rec.due, ...rec.setup] : [];
       const full = ids.map((id) => playbook(system(id)!)).join("\n\n");
-      const text = full.length <= 1990 ? full : `${ids.map((id) => systemLine(system(id)!)).join("\n")}\n\nFor the steps, use \`/life system\`.`;
-      return void i.reply({ content: text || "Nothing in this check-in.", ephemeral: true });
+      const tail = "\n\n**Tap one below and I'll walk you through it, step by step.**";
+      const text = full.length + tail.length <= 1990 ? full + tail : `${ids.map((id) => systemLine(system(id)!)).join("\n")}${tail}`;
+      const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+      for (let k = 0; k < Math.min(ids.length, 25); k += 5) {
+        rows.push(
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            ids.slice(k, k + 5).map((id) => {
+              const s = system(id)!;
+              return new ButtonBuilder().setCustomId(`life:g:${i.user.id}:${id}`).setLabel(s.name.slice(0, 80)).setEmoji(s.emoji).setStyle(ButtonStyle.Secondary);
+            }),
+          ),
+        );
+      }
+      return void i.reply({ content: ids.length ? text : "Nothing in this check-in.", components: rows, ephemeral: true });
     }
     if (!rec || (action !== "d" && action !== "s")) return void i.reply({ content: "That check-in has expired.", ephemeral: true });
     const day = c ?? rec.day;
@@ -1130,6 +1208,204 @@ export class Dodo implements ConnectorBackend {
     if (action === "d" && already?.result === "done") this.store.unlogSystem(guildId, i.user.id, b!, day);
     else this.store.logSystem(guildId, i.user.id, b!, day, action === "d" ? "done" : "skip");
     await i.update(this.digestView(rec));
+  }
+
+  /** ➕ Add / Not now on a suggested new system. */
+  private async onSuggestButton(i: ButtonInteraction, action: "add" | "no", systemId: string | undefined): Promise<void> {
+    const raw = this.store.getState(`digest:${i.message.id}`);
+    const rec = raw ? (JSON.parse(raw) as DigestRecord) : null;
+    const guildId = rec?.guild ?? i.guildId;
+    if (!rec || !guildId) return void i.reply({ content: "That check-in has expired.", ephemeral: true });
+    this.store.setState(`life-suggest:${guildId}:${i.user.id}`, this.today());
+    delete rec.suggest;
+    this.store.setState(`digest:${i.message.id}`, JSON.stringify(rec));
+    if (action === "no") return void i.update(this.digestView(rec));
+    const s = systemId ? system(systemId) : undefined;
+    if (!s) return void i.update(this.digestView(rec));
+    this.store.setSystemOn(guildId, i.user.id, s.id, true);
+    this.store.setState(`guide-guild:${i.user.id}`, guildId);
+    await i.reply({ ...renderWalkthrough(s, i.user.id, 0, null, { note: `➕ **${s.name}** added. Let's get it set up.`, vars: this.guideVars(guildId, i.user.id) }), ephemeral: true });
+    await i.message.edit({ ...this.digestView(rec), allowedMentions: { parse: [] } }).catch(() => {});
+  }
+
+  // ───────────────────────── setup walkthroughs ─────────────────────────
+
+  private guideProgress(guildId: string, userId: string, systemId: string): { step: number; choice: string | null } {
+    const raw = this.store.getState(`guide:${guildId}:${userId}:${systemId}`);
+    return raw ? (JSON.parse(raw) as { step: number; choice: string | null }) : { step: 0, choice: null };
+  }
+
+  private saveGuideProgress(guildId: string, userId: string, systemId: string, step: number, choice: string | null): void {
+    this.store.setState(`guide:${guildId}:${userId}:${systemId}`, JSON.stringify({ step, choice }));
+  }
+
+  /** What the person already typed into walkthrough forms, shown back on later screens. */
+  private guideVars(guildId: string, userId: string): Record<string, string> {
+    const vars: Record<string, string> = {};
+    const read = (k: string) => JSON.parse(this.store.getState(`${k}:${guildId}:${userId}`) ?? "null") as unknown;
+    const bills = read("bills") as { name: string; day: number | null }[] | null;
+    if (bills?.length) vars.bills = billChecklist(bills);
+    const inner = read("inner") as string[] | null;
+    if (inner?.length) vars.inner = `Your people: ${inner.join(", ")}`;
+    const dates = read("dates") as string[] | null;
+    if (dates?.length) vars.dates = dates.map((d) => `• ${d}`).join("\n");
+    return vars;
+  }
+
+  /** Guide buttons: open (g), go to a step (gn), pick at a fork (gc), open a form (ga), finish later (gl), done (gd). */
+  private async onGuideButton(i: ButtonInteraction): Promise<void> {
+    const [, action, uid, sid, x, y] = i.customId.split(":") as [string, string, string, string, string?, string?];
+    const s = system(sid);
+    // In a DM there's no server on the tap, so use the check-in's server (or the one this walkthrough started in).
+    const fromDigest = JSON.parse(this.store.getState(`digest:${i.message.id}`) ?? "null") as DigestRecord | null;
+    const guildId = i.guildId ?? fromDigest?.guild ?? this.store.getState(`guide-guild:${uid}`);
+    if (!s || !guildId) return void i.reply({ content: "That walkthrough has expired. Try `/life guide`.", ephemeral: true });
+    const vars = () => this.guideVars(guildId, uid);
+    const choiceOf = (v: string | undefined) => (v && v !== "-" ? v : null);
+
+    if (action === "g") {
+      this.store.setState(`guide-guild:${uid}`, guildId);
+      const saved = this.guideProgress(guildId, uid, sid);
+      const note = saved.step > 0 ? "▶️ Picking up where you left off." : undefined;
+      return void i.reply({ ...renderWalkthrough(s, uid, saved.step, saved.choice, { note, vars: vars() }), ephemeral: true });
+    }
+    if (action === "gn" || action === "gc") {
+      const step = action === "gc" ? Number(x) + 1 : Math.max(0, Number(x));
+      const choice = choiceOf(y);
+      this.saveGuideProgress(guildId, uid, sid, step, choice);
+      return void i.update(renderWalkthrough(s, uid, step, choice, { vars: vars() }));
+    }
+    if (action === "ga") {
+      const st = guidePath(guideFor(s), choiceOf(y))[Number(x)];
+      if (!st?.ask) return void i.reply({ content: "That form has moved. Tap Back and try again.", ephemeral: true });
+      return void i.showModal(askModal(st.ask, `life:m:${uid}:${sid}:${x}:${y ?? "-"}`));
+    }
+    if (action === "gl") {
+      this.saveGuideProgress(guildId, uid, sid, Number(x), choiceOf(y));
+      return void i.update({
+        content: `⏸️ Saved. Next time you tap **Set up ${s.name}** (or use \`/life guide\`), I'll pick up at step ${Number(x) + 1}.`,
+        components: [],
+      });
+    }
+    if (action === "gd") {
+      // One-time setups (and first rounds) are done now. Habits are ready: from here on they're a simple tap.
+      const oneTime = startsWithSetup(s);
+      if (oneTime) this.store.logSystem(guildId, uid, sid, this.today(), "done");
+      this.store.setState(`setup:${guildId}:${uid}:${sid}`, this.today());
+      this.store.setState(`guide:${guildId}:${uid}:${sid}`, JSON.stringify({ step: 0, choice: null }));
+      const msg = oneTime
+        ? x === "had"
+          ? `✅ Great, **${s.name}** is already done. Checked off.`
+          : `🎉 **${s.name}** is set up. Nice work. I checked it off for you.`
+        : `🎉 **${s.name}** is ready. From now on it's one tap on your check-in when you've done it.`;
+      await i.update({ content: msg, components: [] });
+      await this.refreshDigests(guildId, uid);
+    }
+  }
+
+  /** A walkthrough form was sent: save what they typed, then move to the next screen. */
+  private async onGuideModal(i: ModalSubmitInteraction): Promise<void> {
+    const [, , uid, sid, x, y] = i.customId.split(":") as [string, string, string, string, string, string];
+    const s = system(sid);
+    const guildId = i.guildId ?? this.store.getState(`guide-guild:${uid}`);
+    const choice = y && y !== "-" ? y : null;
+    const st = s ? guidePath(guideFor(s), choice)[Number(x)] : undefined;
+    if (!s || !guildId || !st?.ask || i.user.id !== uid) return void i.reply({ content: "That form has expired. Try `/life guide`.", ephemeral: true });
+    const note = this.saveGuideAnswer(st.ask, guildId, uid, i, s);
+    const next = Math.min(Number(x) + 1, guidePath(guideFor(s), choice).length - 1);
+    // A form that didn't work stays on the same screen so they can try again.
+    const step = note.startsWith("⚠️") ? Number(x) : next;
+    this.saveGuideProgress(guildId, uid, sid, step, choice);
+    const view = renderWalkthrough(s, uid, step, choice, { note, vars: this.guideVars(guildId, uid) });
+    if (i.isFromMessage()) await i.update(view);
+    else await i.reply({ ...view, ephemeral: true });
+  }
+
+  private saveGuideAnswer(ask: Ask, guildId: string, uid: string, i: ModalSubmitInteraction, s: NonNullable<ReturnType<typeof system>>): string {
+    const get = (id: string) => {
+      try {
+        return i.fields.getTextInputValue(id) ?? "";
+      } catch {
+        return "";
+      }
+    };
+    const tz = this.config.timezone;
+    const now = Date.now();
+    const today = this.today();
+    const channel = this.namedChannel(guildId, "reminders", "today") ?? i.channelId ?? "";
+    // One reminder per walkthrough form; filling it in again replaces it.
+    const remind = (text: string, dueAt: number, repeat: "daily" | "weekdays" | "monthly") => {
+      const key = `guide-rem:${guildId}:${uid}:${ask}${ask === "remind-daily" ? `:${s.id}` : ""}`;
+      const old = Number(this.store.getState(key));
+      if (old) this.store.finishReminder(old);
+      const id = this.store.addReminder({ guild_id: guildId, user_id: uid, channel_id: channel, text, due_at: dueAt, repeat, source_message_id: null });
+      this.store.setState(key, String(id));
+    };
+
+    switch (ask) {
+      case "birthdays": {
+        const { ok, bad } = parseBirthdayLines(get("text"));
+        for (const b of ok) this.store.setBirthday(guildId, b.name, b.month, b.day, uid, null);
+        if (!ok.length) return `⚠️ I couldn't read those. Try one per line, like \`Mom - March 3\` or \`Sam - 7/14\`.`;
+        const saved = ok.map((b) => `${b.name} (${birthdayLabel(b)})`).join(", ");
+        return `🎂 Saved ${ok.length}: ${saved}.${bad.length ? `\nCouldn't read: ${bad.join(", ")}. Try \`Name - Month Day\`.` : ""}`.slice(0, 900);
+      }
+      case "bills": {
+        const bills = parseBills(get("text"));
+        if (!bills.length) return "⚠️ Type at least one bill, like `Rent - 1st`.";
+        this.store.setState(`bills:${guildId}:${uid}`, JSON.stringify(bills));
+        return `🧾 Got ${bills.length} bill${bills.length === 1 ? "" : "s"}. Here's your checklist.`;
+      }
+      case "focus-time": {
+        const t = parseTime(get("time"));
+        if (!t) return "⚠️ I couldn't read that time. Try `9am` or `13:30`.";
+        const every = /every|daily|all|7/i.test(get("days"));
+        remind(`🛡️ Focus time. Phone face down, Focus on, and start your most important task.`, nextDaily(tz, today, now, t.hour, t.minute, !every), every ? "daily" : "weekdays");
+        return `🛡️ Done. I'll ping you at ${timeLabel(t)} ${every ? "every day" : "on weekdays"} to start focus time.`;
+      }
+      case "bedtime": {
+        const t = parseTime(get("time"), true);
+        if (!t) return "⚠️ I couldn't read that time. Try `11pm` or `22:30`.";
+        const mins = t.hour * 60 + t.minute - 30;
+        const at = (mins + 1440) % 1440;
+        remind(`🔒 Bed in 30 minutes. Phone on the charger outside the bedroom.`, nextDaily(tz, today, now, Math.floor(at / 60), at % 60), "daily");
+        return `🔒 Done. I'll ping you every night 30 minutes before ${timeLabel(t)}.`;
+      }
+      case "life-dinner": {
+        const day = Number(get("day").replace(/\D/g, ""));
+        if (!(day >= 1 && day <= 28)) return "⚠️ Pick a day from 1 to 28 (so it exists every month).";
+        const t = parseTime(get("time"), true);
+        const when = t ? ` at ${timeLabel(t)}` : "";
+        remind(`🍝 Life Dinner tonight${when}. The three questions: what's going well, what's hard, what do we want next month?`, nextMonthly(tz, today, now, day, this.config.morningHour, 0), "monthly");
+        return `🍝 Done. On day ${day} of each month I'll remind you that morning.`;
+      }
+      case "inner-circle": {
+        const names = listLines(get("text"), 15);
+        if (!names.length) return "⚠️ Type at least one name.";
+        this.store.setState(`inner:${guildId}:${uid}`, JSON.stringify(names));
+        return `🫶 Saved your ${names.length} people.`;
+      }
+      case "remind-daily": {
+        const t = parseTime(get("time"));
+        if (!t) return "⚠️ I couldn't read that time. Try `12:30pm` or `9am`.";
+        remind(`${s.emoji} ${s.name}: ${s.what}`, nextDaily(tz, today, now, t.hour, t.minute), "daily");
+        return `⏰ Done. I'll ping you at ${timeLabel(t)} every day.`;
+      }
+      case "packing-extras": {
+        const list = this.packingExtras(guildId, uid);
+        const add = listLines(get("text"), 20).filter((x) => !list.some((y) => y.toLowerCase() === x.toLowerCase()));
+        this.store.setState(`packing:${guildId}:${uid}`, JSON.stringify([...list, ...add].slice(-40)));
+        return add.length ? `🧳 Added ${add.length} to your packing list.` : "🧳 Those are already on your list.";
+      }
+      case "date-ideas": {
+        const prev = JSON.parse(this.store.getState(`dates:${guildId}:${uid}`) ?? "[]") as string[];
+        const add = listLines(get("text"), 30).filter((d) => !prev.some((p) => p.toLowerCase() === d.toLowerCase()));
+        if (!add.length && !prev.length) return "⚠️ Type at least one idea.";
+        this.store.setState(`dates:${guildId}:${uid}`, JSON.stringify([...prev, ...add].slice(-40)));
+        return `🍷 Added ${add.length} idea${add.length === 1 ? "" : "s"}.`;
+      }
+    }
+    return "";
   }
 
   private boardEmbed(guildId: string, userId: string) {
@@ -1149,13 +1425,21 @@ export class Dodo implements ConnectorBackend {
     if (sub === "start") {
       await i.deferReply({ ephemeral: true }); // answer Discord within its 3-second window first
       const member = await guild.members.fetch(i.user.id);
-      const which = i.options.getString("which") === "basic" ? "basic" : "all";
+      const w = i.options.getString("which");
+      const which = w === "basic" ? "basic" : w === "small" ? "small" : "all";
       await i.editReply(this.startLife(guild, member, which));
       const clock = localClock(this.config.timezone);
       await this.postDigest(guild, i.user.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date);
       return;
     }
     const user = this.store.lifeUser(guild.id, i.user.id);
+    if (sub === "guide") {
+      const s = findSystem(i.options.getString("name", true));
+      if (!s) return void i.reply({ content: "I don't know that one. Try a number from 1 to 52.", ephemeral: true });
+      this.store.setState(`guide-guild:${i.user.id}`, guild.id);
+      const saved = this.guideProgress(guild.id, i.user.id, s.id);
+      return void i.reply({ ...renderWalkthrough(s, i.user.id, saved.step, saved.choice, { vars: this.guideVars(guild.id, i.user.id) }), ephemeral: true });
+    }
     if (sub === "system") {
       const s = findSystem(i.options.getString("name", true));
       if (!s) return void i.reply({ content: "I don't know that one. Try a number from 1 to 52.", ephemeral: true });

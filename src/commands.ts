@@ -31,13 +31,19 @@ export const commandData = [
         .setName("start")
         .setDescription("Turn on your systems and get daily check-ins")
         .addStringOption((o) =>
-          o.setName("which").setDescription("All 52, or 12 basics to start").addChoices({ name: "all 52", value: "all" }, { name: "12 basics", value: "basic" }),
+          o.setName("which").setDescription("All 52, or 12 basics to start").addChoices({ name: "all 52", value: "all" }, { name: "12 basics", value: "basic" }, { name: "3 to start, add more as I go", value: "small" }),
         ),
     )
     .addSubcommand((s) =>
       s
         .setName("system")
         .setDescription("How one system works")
+        .addStringOption((o) => o.setName("name").setDescription("Name or number").setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("guide")
+        .setDescription("Walk me through setting up a system, step by step")
         .addStringOption((o) => o.setName("name").setDescription("Name or number").setRequired(true).setAutocomplete(true)),
     )
     .addSubcommand((s) =>

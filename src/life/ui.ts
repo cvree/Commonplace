@@ -16,6 +16,8 @@ export interface DigestRecord {
   habits: string[];
   due: string[];
   setup: string[];
+  /** A system to offer adding, once the current habits stick. */
+  suggest?: string;
 }
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -25,7 +27,13 @@ function short(s: LifeSystem): string {
 }
 
 /** The check-in message and its tap-to-check buttons. */
-export function renderDigest(d: DigestRecord, done: Set<string>, skipped: Set<string>): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
+export function renderDigest(
+  d: DigestRecord,
+  done: Set<string>,
+  skipped: Set<string>,
+  /** Habits that haven't been set up yet: their button opens the walkthrough instead of checking off. */
+  fresh: Set<string> = new Set(),
+): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
   const weekday = WEEKDAYS[new Date(`${d.day}T12:00:00Z`).getUTCDay()];
   const who = d.mention ? `<@${d.uid}> ` : "";
   const head = d.slot === "morning" ? `${who}☀️ **Morning, ${d.name}** · ${weekday}` : `${who}🌙 **Evening, ${d.name}**`;
@@ -33,7 +41,7 @@ export function renderDigest(d: DigestRecord, done: Set<string>, skipped: Set<st
   const line = (ids: string[]) =>
     ids
       .map((id) => system(id)!)
-      .map((s) => `${mark(s.id) || s.emoji} ${done.has(s.id) ? `~~${s.name}~~` : s.name}`)
+      .map((s) => `${mark(s.id) || s.emoji} ${done.has(s.id) ? `~~${s.name}~~` : s.name}${fresh.has(s.id) ? " 🆕" : ""}`)
       .join(" · ");
   const lines = [head];
   if (d.habits.length) lines.push(`${d.slot === "morning" ? "Today" : "Tonight"}: ${line(d.habits)}`);
@@ -43,7 +51,15 @@ export function renderDigest(d: DigestRecord, done: Set<string>, skipped: Set<st
     lines.push(`Set up: ${mark(id) || s.emoji} **${s.name}**. ${s.what}`);
   }
   const left = [...d.habits, ...d.due, ...d.setup].filter((id) => !done.has(id) && !skipped.has(id)).length;
-  lines.push(left ? "_Tap what you've done. 📖 shows how._" : "_All done. 🎉_");
+  if (d.suggest && system(d.suggest)) {
+    const s = system(d.suggest)!;
+    lines.push(`➕ Your habits are sticking. Ready for one more? ${s.emoji} **${s.name}**: ${s.what}`);
+  }
+  const hint =
+    d.setup.length || [...d.habits, ...d.due].some((id) => fresh.has(id))
+      ? "_Tap what you've done. 🆕 and Set up walk you through it, step by step._"
+      : "_Tap what you've done. 📖 walks you through any of them._";
+  lines.push(left ? hint : "_All done. 🎉_");
 
   const rows: ActionRowBuilder<ButtonBuilder>[] = [];
   const btn = (id: string, kind: "d" | "s") => {
@@ -58,12 +74,34 @@ export function renderDigest(d: DigestRecord, done: Set<string>, skipped: Set<st
   };
   const reserved = 1 + (d.setup.length ? 1 : 0);
   const checkable = [...d.habits, ...d.due].slice(0, (5 - reserved) * 5);
-  for (let i = 0; i < checkable.length; i += 5) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(checkable.slice(i, i + 5).map((id) => btn(id, "d"))));
-  if (d.setup.length) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(d.setup.flatMap((id) => [btn(id, "d"), btn(id, "s")])));
+  const habitBtn = (id: string) => {
+    if (!fresh.has(id) || done.has(id)) return btn(id, "d");
+    const s = system(id)!;
+    return new ButtonBuilder().setCustomId(`life:g:${d.uid}:${id}`).setLabel(`Set up ${short(s)}`).setEmoji(s.emoji).setStyle(ButtonStyle.Primary);
+  };
+  for (let i = 0; i < checkable.length; i += 5) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(checkable.slice(i, i + 5).map(habitBtn)));
+  // Setups open a private step-by-step walkthrough instead of a bare checkbox.
+  const setupBtn = (id: string) => {
+    const s = system(id)!;
+    const isDone = done.has(id);
+    return new ButtonBuilder()
+      .setCustomId(`life:g:${d.uid}:${id}`)
+      .setLabel(isDone ? short(s) : `Set up ${short(s)}`)
+      .setEmoji(isDone ? "✅" : s.emoji)
+      .setStyle(isDone ? ButtonStyle.Success : ButtonStyle.Primary)
+      .setDisabled(isDone || skipped.has(id));
+  };
+  if (d.setup.length) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(d.setup.flatMap((id) => [setupBtn(id), btn(id, "s")])));
   rows.push(
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder().setCustomId(`life:h:${d.uid}`).setLabel("How").setEmoji("📖").setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`life:b:${d.uid}`).setLabel("My board").setEmoji("📋").setStyle(ButtonStyle.Secondary),
+      ...(d.suggest && system(d.suggest)
+        ? [
+            new ButtonBuilder().setCustomId(`life:add:${d.uid}:${d.suggest}`).setLabel(`Add ${short(system(d.suggest)!)}`).setEmoji("➕").setStyle(ButtonStyle.Primary),
+            new ButtonBuilder().setCustomId(`life:no:${d.uid}`).setLabel("Not now").setStyle(ButtonStyle.Secondary),
+          ]
+        : []),
     ),
   );
   return { content: lines.join("\n").slice(0, 1990), components: rows };
@@ -99,13 +137,14 @@ export function startCard(): { content: string; components: ActionRowBuilder<But
   return {
     content: [
       "🧭 **Your life, on autopilot.** 52 small systems across Body, Heart, Mind, People, Work, Money and Home.",
-      "Each morning and evening I post a short check-in. Tap what you did. One-time setups come 2 at a time, and the weekly, monthly and yearly ones show up on their day.",
+      "Each morning and evening I post a short check-in. Tap what you did. Anything new comes with a step-by-step walkthrough, setups come 2 at a time, and once your habits stick I'll suggest one more each week.",
       "Each person taps once to start their own:",
     ].join("\n"),
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId("life:start:all").setLabel("Start all 52").setEmoji("🚀").setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId("life:start:basic").setLabel("Start with 12 basics").setEmoji("🌱").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("life:start:small").setLabel("Start small: 3 habits").setEmoji("🐣").setStyle(ButtonStyle.Secondary),
       ),
     ],
   };
