@@ -518,6 +518,18 @@ export class Store {
     ).map((r) => ({ ...r, tags: JSON.parse(r.tags) }));
   }
 
+  /** What one person saved (and Dodo filed) in a time window. */
+  entriesByAuthor(guildId: string, authorId: string, from: number, to: number): (Entry & { channel_id: string })[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT e.*, m.channel_id FROM entries e JOIN messages m ON m.id = e.message_id
+           WHERE m.guild_id = ? AND m.author_id = ? AND e.created_at >= ? AND e.created_at < ? ORDER BY e.created_at`,
+        )
+        .all(guildId, authorId, from, to) as any[]
+    ).map((r) => ({ ...r, tags: JSON.parse(r.tags) }));
+  }
+
   // ---------- links ----------
 
   addLink(messageId: string, url: string, platform: string): void {
@@ -569,6 +581,13 @@ export class Store {
     return this.db
       .prepare("SELECT * FROM reminders WHERE status = 'pending' AND due_at <= ? ORDER BY due_at")
       .all(now) as unknown as Reminder[];
+  }
+
+  /** One person's reminders due in a window, done or not. */
+  remindersFor(guildId: string, userId: string, from: number, to: number): Reminder[] {
+    return this.db
+      .prepare("SELECT * FROM reminders WHERE guild_id = ? AND user_id = ? AND due_at >= ? AND due_at < ? ORDER BY due_at")
+      .all(guildId, userId, from, to) as unknown as Reminder[];
   }
 
   upcomingReminders(guildId: string, until: number): Reminder[] {
@@ -843,6 +862,13 @@ export class Store {
     return this.db
       .prepare("SELECT system_id, day, result FROM life_log WHERE guild_id = ? AND user_id = ? AND day >= ? ORDER BY day")
       .all(guildId, userId, sinceDay) as any;
+  }
+
+  /** One day's ticks with the time they were tapped, for the timeline. */
+  lifeLogsOn(guildId: string, userId: string, day: string): { system_id: string; result: "done" | "skip"; at: number }[] {
+    return this.db
+      .prepare("SELECT system_id, result, at FROM life_log WHERE guild_id = ? AND user_id = ? AND day = ? ORDER BY at")
+      .all(guildId, userId, day) as any;
   }
 
   // ---------- birthdays ----------

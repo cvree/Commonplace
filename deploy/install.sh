@@ -20,6 +20,9 @@ if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split("."
   sudo apt-get install -y nodejs
 fi
 
+echo "== Installing fonts (for charts and the printout)"
+sudo apt-get install -y -qq fonts-dejavu-core >/dev/null
+
 echo "== Installing yt-dlp (for Instagram/TikTok reels)"
 sudo curl -fsSL -o /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
 sudo chmod +x /usr/local/bin/yt-dlp

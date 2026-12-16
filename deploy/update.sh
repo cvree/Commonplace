@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 git pull --ff-only
 npm ci
+dpkg -s fonts-dejavu-core >/dev/null 2>&1 || sudo apt-get install -y -qq fonts-dejavu-core >/dev/null   # charts + printout need a font
 npm run build
 sudo /usr/local/bin/yt-dlp -U >/dev/null 2>&1 || true   # Instagram changes often; keep yt-dlp fresh
 sudo systemctl restart dodo
