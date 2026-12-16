@@ -65,6 +65,7 @@ import { dailyPuzzles, makeSudoku } from "./puzzles.js";
 import { eventLines, type GoogleCalendar } from "./calendar.js";
 import type { ConnectorBackend } from "./connector.js";
 import { GameLog, gameSummary, playingFrom, sessionLines, duration } from "./games.js";
+import { isDisallowedIntents } from "./startup.js";
 import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, welcomeButtons, welcomePosts, type ChannelIds, type CheckItem } from "./welcome.js";
 import {
   CHAPTER_TITLE,
@@ -155,7 +156,7 @@ export class Dodo implements ConnectorBackend {
     try {
       await this.client.login(this.config.discordToken);
     } catch (err) {
-      if ((err as { code?: unknown }).code !== "DisallowedIntents") throw err;
+      if (!isDisallowedIntents(err)) throw err;
       // Presence Intent is the optional one (game time). Start without it rather than not at all.
       log("Presence Intent is off in the Discord Developer Portal, so game time is paused. Starting without it.");
       await this.client.destroy();

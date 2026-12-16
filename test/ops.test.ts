@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/db.js";
 import { backupDatabase, backupPath } from "../src/backup.js";
-import { explainStartupError } from "../src/startup.js";
+import { explainStartupError, isDisallowedIntents } from "../src/startup.js";
 import { addMessage } from "./helpers.js";
 
 test("nightly backup makes a readable copy once a day and keeps only the newest", () => {
@@ -38,6 +38,11 @@ test("nightly backup makes a readable copy once a day and keeps only the newest"
 test("setup mistakes at startup get plain fixes", () => {
   assert.match(explainStartupError({ code: "TokenInvalid" })!, /Reset Token/);
   assert.match(explainStartupError({ code: "DisallowedIntents" })!, /Message Content Intent/);
+  // Newer discord.js throws a plain Error with no code for this.
+  assert.match(explainStartupError(new Error("Used disallowed intents"))!, /Message Content Intent/);
+  assert.ok(isDisallowedIntents(new Error("Used disallowed intents")));
+  assert.ok(isDisallowedIntents({ code: "DisallowedIntents" }));
+  assert.ok(!isDisallowedIntents(new Error("Used invalid intents")));
   assert.match(explainStartupError({ code: "ENOTFOUND" })!, /reach Discord/);
   assert.equal(explainStartupError(new Error("something else")), null);
   assert.equal(explainStartupError(null), null);
