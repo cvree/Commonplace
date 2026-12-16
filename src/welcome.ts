@@ -51,8 +51,23 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
       keys: ["game", "games", "gaming", "play", "playing", "hours", "steam", "valorant", "presence"],
     },
     {
+      q: "Can Dodo track my phone screen time?",
+      a: "Yes. Phones don't let apps read it, so once a day you send Dodo a screenshot of your Screen Time (iPhone) or Digital Wellbeing (Android) screen and it reads the total and top apps for you. Start with `/screentime on`: it shows you where to tap, step by step, and DMs you a reminder each evening. `/screentime week` shows a chart, `/screentime goal` sets a daily goal. Only you see it.",
+      keys: ["screen", "screentime", "phone", "iphone", "android", "wellbeing", "screenshot", "instagram", "tiktok", "apps"],
+    },
+    {
+      q: "Can I see my whole day in one place?",
+      a: "`/timeline` shows your day in time order: habits you ticked, things you saved, reminders, calendar, games and screen time. `/timeline day: yesterday` works too. Only you see it.",
+      keys: ["timeline", "day", "today", "yesterday", "what did i do", "summary", "diary"],
+    },
+    {
+      q: "Can I print my day?",
+      a: "`/printout` makes a PDF for one double-sided sheet: your day and tomorrow on the front; the week's big news, a sudoku, a word search made from your day, a riddle and a joke on the back (yesterday's answers are upside down at the bottom). Sundays get a second sheet with your week. Open it, tap Share → Print, choose double-sided. `/printout every_day` sends one by DM every evening or morning.",
+      keys: ["print", "printout", "printable", "paper", "pdf", "puzzle", "sudoku", "news", "newspaper"],
+    },
+    {
       q: "Who can see my stuff?",
-      a: "Answers never show anyone something from a channel they can't open. Each person's 🔒 journal is private. Game time is only ever shown to you.",
+      a: "Answers never show anyone something from a channel they can't open. Each person's 🔒 journal is private. Game time, screen time and your timeline are only ever shown to you.",
       keys: ["privacy", "private", "see", "partner", "secret", "visible", "who"],
     },
     {

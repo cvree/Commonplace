@@ -71,3 +71,62 @@ ${lines}${legend}
 export function chartPng(series: Series[], title: string, timeZone: string): Buffer {
   return new Resvg(chartSvg(series, title, timeZone), { font: { loadSystemFonts: true } }).render().asPng();
 }
+
+export interface Bar {
+  label: string;
+  /** Minutes (or any number); drawn to scale. */
+  value: number;
+  /** Optional stacked second part, drawn on top in a second color (e.g. game time on top of screen time). */
+  extra?: number;
+}
+
+const hm = (min: number) => {
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return h ? `${h}h${m ? ` ${String(m).padStart(2, "0")}` : ""}` : `${m}m`;
+};
+
+/** A day-by-day bar chart of minutes, with an optional goal line and a second stacked series. */
+export function barChartSvg(bars: Bar[], title: string, opts: { goal?: number; legend?: [string, string]; width?: number; height?: number } = {}): string {
+  const width = opts.width ?? 900;
+  const height = opts.height ?? 460;
+  const pad = { l: 40, r: 30, t: 76, b: opts.legend ? 92 : 64 };
+  const w = width - pad.l - pad.r;
+  const h = height - pad.t - pad.b;
+  const max = Math.max(1, opts.goal ?? 0, ...bars.map((b) => b.value + (b.extra ?? 0))) * 1.12;
+  const slot = w / Math.max(1, bars.length);
+  const bw = Math.min(64, slot * 0.62);
+  const y = (v: number) => pad.t + h - (v / max) * h;
+  const rects = bars
+    .map((b, i) => {
+      const cx = pad.l + slot * i + slot / 2;
+      const top = y(b.value);
+      const extraTop = y(b.value + (b.extra ?? 0));
+      const total = b.value + (b.extra ?? 0);
+      return [
+        b.value > 0 ? `<rect x="${(cx - bw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${(pad.t + h - top).toFixed(1)}" rx="6" fill="${COLORS[1]}"/>` : "",
+        b.extra ? `<rect x="${(cx - bw / 2).toFixed(1)}" y="${extraTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${(top - extraTop).toFixed(1)}" rx="6" fill="${COLORS[0]}"/>` : "",
+        total > 0 ? `<text x="${cx.toFixed(1)}" y="${(extraTop - 8).toFixed(1)}" font-size="15" font-weight="700" fill="#333" text-anchor="middle">${hm(total)}</text>` : "",
+        `<text x="${cx.toFixed(1)}" y="${pad.t + h + 24}" font-size="15" fill="#777" text-anchor="middle">${esc(b.label)}</text>`,
+      ].join("");
+    })
+    .join("");
+  const goal = opts.goal
+    ? `<line x1="${pad.l}" y1="${y(opts.goal).toFixed(1)}" x2="${pad.l + w}" y2="${y(opts.goal).toFixed(1)}" stroke="${COLORS[2]}" stroke-width="3" stroke-dasharray="8 6"/><text x="${pad.l + w}" y="${(y(opts.goal) - 8).toFixed(1)}" font-size="14" fill="${COLORS[2]}" text-anchor="end" font-weight="700">goal ${hm(opts.goal)}</text>`
+    : "";
+  const legend = opts.legend
+    ? opts.legend
+        .map((l, i) => `<rect x="${pad.l + i * 220}" y="${height - 34}" width="16" height="16" rx="4" fill="${COLORS[i === 0 ? 1 : 0]}"/><text x="${pad.l + i * 220 + 24}" y="${height - 21}" font-size="15" fill="#333">${esc(l)}</text>`)
+        .join("")
+    : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="Inter, DejaVu Sans, Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" rx="18" fill="#fffaf3"/>
+<text x="${pad.l}" y="46" font-size="26" font-weight="800" fill="#1d1d1f">${esc(title)}</text>
+<line x1="${pad.l}" y1="${pad.t + h}" x2="${pad.l + w}" y2="${pad.t + h}" stroke="#e5ddd0" stroke-width="2"/>
+${goal}${rects}${legend}
+</svg>`;
+}
+
+export function barChartPng(bars: Bar[], title: string, opts: Parameters<typeof barChartSvg>[2] = {}): Buffer {
+  return new Resvg(barChartSvg(bars, title, opts), { font: { loadSystemFonts: true } }).render().asPng();
+}

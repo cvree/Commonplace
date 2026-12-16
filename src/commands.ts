@@ -145,4 +145,38 @@ export const commandData = [
         .addIntegerOption((o) => o.setName("minutes").setDescription("0 turns it off").setRequired(true).setMinValue(0).setMaxValue(720)),
     )
     .addSubcommand((s) => s.setName("forget").setDescription("Delete all your saved game time")),
+  new SlashCommandBuilder()
+    .setName("screentime")
+    .setDescription("Track your phone screen time from a daily screenshot (only you see it)")
+    .addSubcommand((s) => s.setName("on").setDescription("Start: I'll walk you through it and remind you each evening"))
+    .addSubcommand((s) => s.setName("guide").setDescription("Show me, step by step, how to take and send the screenshot"))
+    .addSubcommand((s) =>
+      s
+        .setName("week")
+        .setDescription("Your screen time with a chart")
+        .addIntegerOption((o) => o.setName("days").setDescription("How far back (default 7)").setMinValue(1).setMaxValue(90)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("goal")
+        .setDescription("Set a daily screen time goal")
+        .addIntegerOption((o) => o.setName("hours").setDescription("Hours a day").setRequired(true).setMinValue(0).setMaxValue(16))
+        .addIntegerOption((o) => o.setName("minutes").setDescription("Plus minutes").setMinValue(0).setMaxValue(59)),
+    )
+    .addSubcommand((s) => s.setName("off").setDescription("Stop the evening reminders (keeps what's saved)"))
+    .addSubcommand((s) => s.setName("forget").setDescription("Delete all your saved screen time")),
+  new SlashCommandBuilder()
+    .setName("timeline")
+    .setDescription("Your day in one view: habits, saves, reminders, games, screen time")
+    .addStringOption((o) => o.setName("day").setDescription("Which day (default today)").addChoices({ name: "today", value: "today" }, { name: "yesterday", value: "yesterday" })),
+  new SlashCommandBuilder()
+    .setName("printout")
+    .setDescription("A printable page: your day, news of the week, a sudoku and more")
+    .addStringOption((o) => o.setName("day").setDescription("Which day (default today)").addChoices({ name: "today", value: "today" }, { name: "yesterday", value: "yesterday" }))
+    .addStringOption((o) =>
+      o
+        .setName("every_day")
+        .setDescription("Get it by DM every day, ready to print")
+        .addChoices({ name: "every evening", value: "evening" }, { name: "every morning (yesterday's day + today's puzzles)", value: "morning" }, { name: "stop", value: "off" }),
+    ),
 ].map((c) => c.toJSON());

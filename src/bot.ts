@@ -49,13 +49,18 @@ import {
   type Snapshot,
 } from "./garden.js";
 import { SYSTEMS, findSystem, playbook, system } from "./life/systems.js";
-import { SMALL_START, addDays, digestFor, needsSetup, nextSuggestion, scorecard, startsWithSetup, type Slot } from "./life/schedule.js";
+import { SMALL_START, addDays, weekdayOf, digestFor, needsSetup, nextSuggestion, scorecard, startsWithSetup, type Slot } from "./life/schedule.js";
 import { birthdayLabel, packingList, parseBirthday, renderBoard, renderDigest, startCard, systemLine, upcomingBirthdays, type DigestRecord } from "./life/ui.js";
 import { commandData } from "./commands.js";
 import { GUIDE_CHANNEL, WINDOW_DAYS, channelIntro, channelRank, planOptimize, renderGuide, renderOptimize, sectionBlurb, type GuideSection, type OptimizePlan } from "./optimize.js";
 import { discordTime, localClock, nextRepeat, type Repeat } from "./time.js";
-import { describeImages, imageAttachments } from "./media.js";
-import { chartPng, toSeries } from "./charts.js";
+import { describeImages, imageAttachments, imageParts } from "./media.js";
+import { barChartPng, chartPng, toSeries } from "./charts.js";
+import { ScreenLog, SCREEN_WORDS, dayFor, dayLabel, readScreenshot, readingLine, screenGuide, screenSummary, type Device } from "./screentime.js";
+import { buildTimeline, dayBounds, dayTotals, timelineText, weekLines, type DayData, type DayTotals } from "./timeline.js";
+import { printPdf, type PrintInput } from "./print.js";
+import { fetchWorld, type WorldFeed } from "./news.js";
+import { dailyPuzzles, makeSudoku } from "./puzzles.js";
 import { eventLines, type GoogleCalendar } from "./calendar.js";
 import type { ConnectorBackend } from "./connector.js";
 import { GameLog, gameSummary, playingFrom, sessionLines, duration } from "./games.js";
@@ -98,11 +103,14 @@ export class Dodo implements ConnectorBackend {
     private calendar: GoogleCalendar | null = null,
   ) {
     this.games = new GameLog(store.db);
+    this.screen = new ScreenLog(store.db);
     this.client = this.makeClient(true);
   }
 
   /** Game time and setup status. */
   private games: GameLog;
+  /** Screen time read from screenshots. */
+  private screen: ScreenLog;
   /** False when Presence Intent is off in the Developer Portal, so game time can't be seen. */
   presenceOn = true;
 
@@ -295,6 +303,11 @@ export class Dodo implements ConnectorBackend {
       if (target) return this.correct(m, target.message_id);
     }
 
+    if (hasImage(m) && SCREEN_WORDS.test(m.content)) {
+      this.store.markFiled(m.id, 2);
+      return this.takeScreenshot(m, m.guild);
+    }
+
     if (channelName === "ask") {
       this.store.markFiled(m.id, 2);
       return this.answer(m, m.content);
@@ -306,6 +319,11 @@ export class Dodo implements ConnectorBackend {
   private async onDirectMessage(m: Message): Promise<void> {
     const guild = this.client.guilds.cache.find((g) => g.members.cache.has(m.author.id));
     if (!guild) return;
+    // A picture sent to Dodo by someone tracking screen time (or saying it's screen time) is their screenshot.
+    if (hasImage(m)) {
+      const prompted = m.reference?.messageId ? this.store.getState(`stprompt:${m.reference.messageId}`) : null;
+      if (prompted || this.screen.isOn(guild.id, m.author.id) || SCREEN_WORDS.test(m.content)) return this.takeScreenshot(m, guild, prompted ?? undefined);
+    }
     await this.answer(m, m.content, guild);
   }
 
@@ -359,6 +377,13 @@ export class Dodo implements ConnectorBackend {
     if (rows.length === 0) return;
     try {
       await this.describePhotos(rows, false);
+      for (const r of rows) {
+        if (SCREEN_WORDS.test(this.store.mediaFor(r.id) ?? "") && this.screen.isOn(r.guild_id, r.author_id)) {
+          const msg = await this.fetchMessage(r.channel_id, r.id);
+          const guild = this.client.guilds.cache.get(r.guild_id);
+          if (msg && guild) await this.takeScreenshot(msg, guild);
+        }
+      }
       const items = await triage(this.brain, rows.map((r) => this.toTriageInput(r)), this.config.timezone);
       for (const item of items) {
         const row = rows.find((r) => r.id === item.id);
@@ -737,6 +762,7 @@ export class Dodo implements ConnectorBackend {
       if (this.store.getState(key) === clock.date) continue;
       this.store.setState(key, clock.date);
       await this.postReview(guild);
+      await this.weeklyPersonal(guild).catch((e) => log("weekly personal summary error", e));
     }
   }
 
@@ -793,6 +819,10 @@ export class Dodo implements ConnectorBackend {
         await this.onGardenButton(i, action!);
       } else if (kind === "opt") {
         await this.onOptimizeButton(i, action!, arg === "everyone" ? "everyone" : "me");
+      } else if (kind === "st") {
+        await this.onScreenButton(i);
+      } else if (kind === "print") {
+        await this.onPrintButton(i, arg!);
       }
       return;
     }
@@ -904,6 +934,37 @@ export class Dodo implements ConnectorBackend {
       }
       case "games":
         return this.runGamesCommand(i);
+      case "screentime":
+        return this.runScreenCommand(i);
+      case "timeline": {
+        await i.deferReply({ ephemeral: true });
+        const day = i.options.getString("day") === "yesterday" ? addDays(this.today(), -1) : this.today();
+        const { data, bounds } = await this.dayData(guild, i.user.id, day);
+        const events = buildTimeline(data, bounds);
+        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder().setCustomId(`print:make:${day}`).setLabel("Printable page").setEmoji("🖨️").setStyle(ButtonStyle.Secondary),
+        );
+        await i.editReply({ content: timelineText(day, events, dayTotals(data, events), this.config.timezone), components: [row] });
+        return;
+      }
+      case "printout": {
+        const every = i.options.getString("every_day");
+        let note = "";
+        if (every) {
+          const key = `print-auto:${guild.id}`;
+          const map = JSON.parse(this.store.getState(key) ?? "{}") as Record<string, string>;
+          if (every === "off") delete map[i.user.id];
+          else map[i.user.id] = every;
+          this.store.setState(key, JSON.stringify(map));
+          if (every === "off") return void i.reply({ content: "🖨️ Stopped. `/printout` still makes one any time.", ephemeral: true });
+          note = `\n📬 From now on I'll DM you a fresh one every ${every} at ${every === "evening" ? this.config.eveningHour : this.config.morningHour}:00.`;
+        }
+        await i.deferReply({ ephemeral: true });
+        const day = i.options.getString("day") === "yesterday" ? addDays(this.today(), -1) : this.today();
+        const { file, pages } = await this.printout(guild, i.user.id, day, false);
+        await i.editReply({ content: `${printNote(pages)}${note}`, files: [file] });
+        return;
+      }
       case "calendar": {
         const sub = i.options.getSubcommand();
         if (!this.calendar) {
@@ -1057,6 +1118,8 @@ export class Dodo implements ConnectorBackend {
       for (const u of this.store.lifeUsers(guild.id)) {
         await this.postDigest(guild, u.user_id, slot, clock.date).catch((e) => log(`check-in for ${u.user_name} failed:`, e));
       }
+      if (slot === "evening") await this.screenPrompts(guild, clock.date).catch((e) => log("screen time prompt error", e));
+      await this.autoPrintouts(guild, slot, clock.date).catch((e) => log("printout error", e));
       if (slot === "morning") {
         await this.birthdayCheck(guild, clock.date).catch((e) => log("birthday check error", e));
         if (clock.date.endsWith("-01")) await this.gardenNudge(guild).catch((e) => log("garden nudge error", e));
@@ -2003,7 +2066,6 @@ export class Dodo implements ConnectorBackend {
   private async gameTick(): Promise<void> {
     if (!this.presenceOn) return;
     const now = Date.now();
-    const clock = localClock(this.config.timezone);
     for (const guild of this.client.guilds.cache.values()) {
       this.resumeGames(guild);
       for (const o of this.games.openSessions()) {
@@ -2014,14 +2076,7 @@ export class Dodo implements ConnectorBackend {
         const member = guild.members.cache.get(o.user_id);
         await member?.send(`🎮 You've been playing **${o.game}** for ${duration(now - o.started_at)} (since ${whenLabel(o.started_at, this.config.timezone)}). Maybe a stretch and some water? 💧`).catch(() => {});
       }
-      const key = `games:weekly:${guild.id}`;
-      if (clock.weekday === this.config.reviewDay && clock.hour === this.config.reviewHour && this.store.getState(key) !== clock.date) {
-        this.store.setState(key, clock.date);
-        for (const p of this.games.players(guild.id)) {
-          const text = gameSummary(this.games.sessions(guild.id, p.user_id, now - 7 * DAY, now), this.config.timezone, "this week");
-          if (text) await guild.members.cache.get(p.user_id)?.send(`${text}\n_Only you see this. \`/games week\` any time, \`/games off\` to stop._`).catch(() => {});
-        }
-      }
+      // The weekly game summary is part of the Sunday "Your week" DM (weeklyPersonal).
     }
   }
 
@@ -2076,6 +2131,301 @@ export class Dodo implements ConnectorBackend {
           : "Game time is off for you. Turn it on with `/games on`.",
       ephemeral: true,
     });
+  }
+
+  // ───────────────────────── screen time ─────────────────────────
+
+  private screenDeviceButtons(): ActionRowBuilder<ButtonBuilder>[] {
+    return [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId("st:dev:iphone").setLabel("iPhone").setEmoji("🍎").setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId("st:dev:android").setLabel("Android").setEmoji("🤖").setStyle(ButtonStyle.Primary),
+      ),
+    ];
+  }
+
+  private screenStep(device: Device, n: number) {
+    const steps = screenGuide(device, this.config.eveningHour);
+    const k = Math.min(Math.max(Number.isFinite(n) ? n : 0, 0), steps.length - 1);
+    const step = steps[k]!;
+    const row = new ActionRowBuilder<ButtonBuilder>();
+    if (k > 0) row.addComponents(new ButtonBuilder().setCustomId(`st:step:${device}:${k - 1}`).setLabel("Back").setStyle(ButtonStyle.Secondary));
+    row.addComponents(
+      k < steps.length - 1
+        ? new ButtonBuilder().setCustomId(`st:step:${device}:${k + 1}`).setLabel("Next").setStyle(ButtonStyle.Primary)
+        : new ButtonBuilder().setCustomId("st:done").setLabel("Got it").setEmoji("✅").setStyle(ButtonStyle.Success),
+    );
+    return { content: `📱 **Step ${k + 1} of ${steps.length}: ${step.title}**\n\n${step.body}`, components: [row] };
+  }
+
+  private async onScreenButton(i: ButtonInteraction): Promise<void> {
+    const [, action, a, b] = i.customId.split(":");
+    const guild = i.guild ?? this.client.guilds.cache.find((g) => g.members.cache.has(i.user.id));
+    if (action === "guide") return void i.reply({ content: "📱 Which phone do you have? I'll show you exactly where to tap.", components: this.screenDeviceButtons(), ephemeral: true });
+    const device: Device = a === "android" ? "android" : "iphone";
+    if (action === "dev") {
+      if (guild) this.screen.setDevice(guild.id, i.user.id, device);
+      return void i.update(this.screenStep(device, 0));
+    }
+    if (action === "step") return void i.update(this.screenStep(device, Number(b)));
+    return void i.update({ content: `🎉 You're all set. Send me a screenshot any time (a DM works best); I'll remind you at ${this.config.eveningHour}:00.`, components: [] });
+  }
+
+  /** Read a Screen Time / Digital Wellbeing screenshot and log it. `fallbackDay` is the day of the reminder it answers. */
+  private async takeScreenshot(m: Message, guild: Guild, fallbackDay?: string): Promise<void> {
+    const raw = [...m.attachments.values()].map((a) => ({ name: a.name, url: a.url, type: a.contentType }));
+    const parts = await imageParts(imageAttachments(JSON.stringify(raw)));
+    if (!parts.length) return;
+    const tz = this.config.timezone;
+    const clock = localClock(tz);
+    const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: tz }).format(new Date());
+    const guideRow = new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("st:guide").setLabel("Show me how").setEmoji("📱").setStyle(ButtonStyle.Secondary));
+    const say = (content: string, withGuide = false) => m.reply({ content, components: withGuide ? [guideRow] : [], allowedMentions: { repliedUser: false, parse: [] } }).catch(() => null);
+    let reading;
+    try {
+      reading = await readScreenshot(this.brain, parts, clock.date, weekday);
+    } catch (err) {
+      log("screen time read failed:", err);
+      return void (await say(err instanceof QuotaError ? "😮‍💨 I'm out of free AI reads for today. Send the screenshot again tomorrow and I'll log it for the right day." : "I couldn't read that one. Try sending it again?"));
+    }
+    if (!reading.ok) return void (await say("🤔 That doesn't look like a Screen Time (iPhone) or Digital Wellbeing (Android) screen. Tap below and I'll show you which screen to grab.", true));
+    if (reading.period !== "day") return void (await say("That's the **week** view. Tap **Day** at the top of the Screen Time screen, then send a new screenshot.", true));
+    const day = dayFor(reading, clock.date, clock.hour, fallbackDay);
+    this.screen.save(guild.id, m.author.id, day, reading);
+    // Posted in a shared channel that the AI reads: also chart it there like any other number.
+    const row = m.guild ? this.store.message(m.id) : null;
+    if (row && this.store.channelMode(m.channelId) === "full") this.store.saveMetrics(row, [{ name: "screen time", value: Math.round((reading.totalMinutes / 60) * 10) / 10, unit: "hours" }]);
+    const goal = this.screen.user(guild.id, m.author.id)?.goal_min ?? 0;
+    await m.react("📱").catch(() => {});
+    await say(`${readingLine(day, reading, goal)}\n_Saved. \`/screentime week\` shows your chart; it's on your \`/timeline\` and printout too._`);
+  }
+
+  /** The evening nudge, by DM, for everyone tracking screen time who hasn't sent today's yet. */
+  private async screenPrompts(guild: Guild, day: string): Promise<void> {
+    for (const u of this.screen.users(guild.id)) {
+      if (this.screen.day(guild.id, u.user_id, day)) continue;
+      const member = guild.members.cache.get(u.user_id);
+      const path = u.device === "android" ? "Settings → Digital Wellbeing → Dashboard" : "Settings → Screen Time → See All App & Website Activity → Day";
+      const sent = await member
+        ?.send({
+          content: `📱 **Screen time check.** Reply to this with a screenshot of today's numbers.\n_${path}_`,
+          components: [new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("st:guide").setLabel("Show me how").setEmoji("📱").setStyle(ButtonStyle.Secondary))],
+        })
+        .catch(() => null);
+      if (sent) this.store.setState(`stprompt:${sent.id}`, day);
+    }
+  }
+
+  private async runScreenCommand(i: ChatInputCommandInteraction): Promise<void> {
+    const guild = i.guild!;
+    const sub = i.options.getSubcommand();
+    if (sub === "on") {
+      this.screen.setTracking(guild.id, i.user.id, true);
+      return void i.reply({
+        content: `📱 **Screen time is on.** Phones don't let apps read it directly, so once a day you send me a screenshot and I do the rest: total, top apps, a chart, and it shows up on your \`/timeline\`.\nEvery evening at ${this.config.eveningHour}:00 I'll DM you a reminder. Only you see your numbers.\n\n**Which phone do you have?** I'll walk you through it.`,
+        components: this.screenDeviceButtons(),
+        ephemeral: true,
+      });
+    }
+    if (sub === "guide") return void i.reply({ content: "📱 Which phone do you have? I'll show you exactly where to tap.", components: this.screenDeviceButtons(), ephemeral: true });
+    if (sub === "off") {
+      this.screen.setTracking(guild.id, i.user.id, false);
+      return void i.reply({ content: "Screen time reminders are off. What's saved is kept; `/screentime forget` deletes it.", ephemeral: true });
+    }
+    if (sub === "forget") {
+      this.screen.forget(guild.id, i.user.id);
+      return void i.reply({ content: "🧹 Deleted all your saved screen time.", ephemeral: true });
+    }
+    if (sub === "goal") {
+      const minutes = i.options.getInteger("hours", true) * 60 + (i.options.getInteger("minutes") ?? 0);
+      this.screen.setGoal(guild.id, i.user.id, minutes);
+      return void i.reply({ content: minutes ? `🎯 Goal set: ${duration(minutes * 60_000)} a day. It shows as a line on your chart.` : "Goal cleared.", ephemeral: true });
+    }
+    const days = i.options.getInteger("days") ?? 7;
+    const today = this.today();
+    const from = addDays(today, -(days - 1));
+    const logged = this.screen.days(guild.id, i.user.id, from, today);
+    if (!logged.length) {
+      return void i.reply({
+        content: this.screen.isOn(guild.id, i.user.id)
+          ? `No screen time logged in the last ${days} days yet. DM me a screenshot of your Screen Time screen.`
+          : "Screen time is off for you. Start with `/screentime on`; it walks you through it.",
+        components: this.screenDeviceButtons(),
+        ephemeral: true,
+      });
+    }
+    const goal = this.screen.user(guild.id, i.user.id)?.goal_min ?? 0;
+    const previous = this.screen.days(guild.id, i.user.id, addDays(from, -days), addDays(from, -1));
+    const text = screenSummary(logged, this.screen.apps(guild.id, i.user.id, from, today), days === 7 ? "last 7 days" : `last ${days} days`, previous, goal);
+    const byDay = new Map(logged.map((d) => [d.day, d.total_min]));
+    const span = Math.min(days, 31);
+    const bars = Array.from({ length: span }, (_, k) => addDays(today, k - span + 1)).map((d) => ({ label: span <= 10 ? dayLabel(d).split(",")[0]! : d.slice(8), value: byDay.get(d) ?? 0 }));
+    const png = barChartPng(bars, `Screen time, last ${span} days`, { goal: goal || undefined });
+    await i.reply({ content: text.slice(0, 1990), files: [new AttachmentBuilder(png, { name: "screen-time.png" })], ephemeral: true });
+  }
+
+  // ───────────────────────── timeline + printout ─────────────────────────
+
+  private async calendarEvents(guildId: string, userId: string, from: number, to: number) {
+    const id = this.calendar ? this.store.calendarFor(guildId, userId) : null;
+    if (!id || !this.calendar) return [];
+    try {
+      return await this.calendar.events(id, from, to);
+    } catch (err) {
+      log("calendar read failed:", (err as Error).message);
+      return [];
+    }
+  }
+
+  /** Everything one person did on one day, from what Dodo already keeps. No AI. */
+  private async dayData(guild: Guild, userId: string, day: string, withCalendar = true): Promise<{ data: DayData; bounds: { from: number; to: number } }> {
+    const bounds = dayBounds(day, this.config.timezone);
+    const now = Date.now();
+    const games = this.games.sessions(guild.id, userId, bounds.from, bounds.to).map((g) => ({ game: g.game, started_at: g.started_at, ended_at: g.ended_at }));
+    if (now >= bounds.from && now < bounds.to) {
+      for (const o of this.games.openSessions(guild.id, userId)) games.push({ game: o.game, started_at: o.started_at, ended_at: now });
+    }
+    const logs = this.store.lifeLogsOn(guild.id, userId, day);
+    const habits = logs.flatMap((l) => {
+      const s = system(l.system_id);
+      return s ? [{ name: s.name, emoji: s.emoji, at: l.at, result: l.result }] : [];
+    });
+    // Habits on that day's check-ins that weren't ticked or skipped.
+    const listed = new Set<string>();
+    for (const slot of ["morning", "evening"]) {
+      const at = this.store.getState(`digest-for:${guild.id}:${userId}:${day}:${slot}`);
+      const rec = at ? (JSON.parse(this.store.getState(`digest:${at.split(":")[1]}`) ?? "null") as DigestRecord | null) : null;
+      for (const id of [...(rec?.habits ?? []), ...(rec?.due ?? [])]) listed.add(id);
+    }
+    const handled = new Set(logs.map((l) => l.system_id));
+    const openHabits = [...listed].filter((id) => !handled.has(id)).flatMap((id) => {
+      const s = system(id);
+      return s ? [{ name: s.name, emoji: s.emoji }] : [];
+    });
+    const saves = this.store.entriesByAuthor(guild.id, userId, bounds.from, bounds.to).map((e) => ({
+      title: e.title,
+      collection: collection(e.collection)?.label ?? e.collection,
+      emoji: collection(e.collection)?.emoji ?? "",
+      at: e.created_at,
+    }));
+    const reminders = this.store.remindersFor(guild.id, userId, bounds.from, bounds.to).map((r) => ({ text: r.text, due_at: r.due_at, done: r.status === "done" }));
+    const calendar = withCalendar ? await this.calendarEvents(guild.id, userId, bounds.from, bounds.to) : [];
+    const sd = this.screen.day(guild.id, userId, day);
+    const screen = sd ? { total_min: sd.total_min, pickups: sd.pickups, apps: this.screen.apps(guild.id, userId, day, day).map((a) => ({ app: a.app, minutes: a.minutes })) } : null;
+    return { data: { day, games, habits, openHabits, saves, reminders, calendar, screen }, bounds };
+  }
+
+  private async weekTotals(guild: Guild, userId: string, lastDay: string): Promise<{ day: string; totals: DayTotals }[]> {
+    const out = [];
+    for (let k = 6; k >= 0; k--) {
+      const day = addDays(lastDay, -k);
+      const { data, bounds } = await this.dayData(guild, userId, day, false);
+      out.push({ day, totals: dayTotals(data, buildTimeline(data, bounds)) });
+    }
+    return out;
+  }
+
+  /** Wikipedia's daily feed, fetched once a day and kept. */
+  private async worldFeed(day: string): Promise<WorldFeed> {
+    const key = `world:${day}`;
+    const cached = this.store.getState(key);
+    if (cached) return JSON.parse(cached) as WorldFeed;
+    const feed = await fetchWorld(day);
+    if (feed.news.length || feed.onThisDay.length) this.store.setState(key, JSON.stringify(feed));
+    return feed;
+  }
+
+  /** One printout at a time: drawing pages is the heaviest thing Dodo does on a small server. */
+  private printChain: Promise<unknown> = Promise.resolve();
+
+  private printout(guild: Guild, userId: string, day: string, morning: boolean): Promise<{ file: AttachmentBuilder; pages: number }> {
+    const job = this.printChain.then(() => this.makePrintout(guild, userId, day, morning));
+    this.printChain = job.catch(() => {});
+    return job;
+  }
+
+  private async makePrintout(guild: Guild, userId: string, day: string, morning: boolean): Promise<{ file: AttachmentBuilder; pages: number }> {
+    const tz = this.config.timezone;
+    const next = addDays(day, 1);
+    const { data, bounds } = await this.dayData(guild, userId, day);
+    const events = buildTimeline(data, bounds);
+    const nb = dayBounds(next, tz);
+    const coming: { at: number | null; text: string }[] = [
+      ...upcomingBirthdays(this.store.birthdays(guild.id), next, 0).map(({ b }) => ({ at: null, text: `${b.name}'s birthday` })),
+      ...(await this.calendarEvents(guild.id, userId, nb.from, nb.to)).map((c) => ({ at: c.allDay ? null : c.start, text: c.summary || "Busy" })),
+      ...this.store.remindersFor(guild.id, userId, nb.from, nb.to).filter((r) => r.status === "pending").map((r) => ({ at: r.due_at, text: r.text })),
+    ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+    const u = this.store.lifeUser(guild.id, userId);
+    const habits: string[] = [];
+    if (u) {
+      const states = this.store.lifeStates(guild.id, userId);
+      for (const slot of ["morning", "evening"] as const) habits.push(...digestFor(slot, states, next, u.start_day, 0).habits.map((h) => h.name));
+    }
+    const sunday = weekdayOf(this.today()) === 0 || weekdayOf(day) === 0;
+    const rawWords = [...data.games.map((g) => g.game), ...(data.screen?.apps.map((a) => a.app) ?? []), ...data.habits.map((h) => h.name), ...data.saves.map((s) => s.title)];
+    const input: PrintInput = {
+      name: guild.members.cache.get(userId)?.displayName ?? "you",
+      day,
+      edition: sunday ? "sunday" : morning ? "morning" : "evening",
+      timeZone: tz,
+      events,
+      totals: dayTotals(data, events),
+      topApps: data.screen?.apps ?? [],
+      coming,
+      comingLabel: next === this.today() ? "Today" : "Tomorrow",
+      habits,
+      world: await this.worldFeed(this.today()),
+      puzzles: dailyPuzzles(`${day}:${userId}`, `${addDays(day, -1)}:${userId}`, weekdayOf(day), rawWords),
+      ...(sunday ? { week: await this.weekTotals(guild, userId, day), bonus: makeSudoku(`bonus:${day}:${userId}`, "tricky") } : {}),
+    };
+    const { pdf, pages } = await printPdf(input);
+    return { file: new AttachmentBuilder(pdf, { name: `dodo-daily-${day}.pdf` }), pages };
+  }
+
+  private async onPrintButton(i: ButtonInteraction, day: string): Promise<void> {
+    const guild = i.guild ?? this.client.guilds.cache.find((g) => g.members.cache.has(i.user.id));
+    if (!guild || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return void i.reply({ content: "That button has expired. Try `/printout`.", ephemeral: true });
+    await i.deferReply({ ephemeral: true });
+    const { file, pages } = await this.printout(guild, i.user.id, day, false);
+    await i.editReply({ content: printNote(pages), files: [file] });
+  }
+
+  /** Daily printouts by DM for people who asked for them with /printout every_day. */
+  private async autoPrintouts(guild: Guild, slot: Slot, today: string): Promise<void> {
+    const map = JSON.parse(this.store.getState(`print-auto:${guild.id}`) ?? "{}") as Record<string, string>;
+    for (const [userId, when] of Object.entries(map)) {
+      if (when !== slot) continue;
+      const member = guild.members.cache.get(userId);
+      if (!member) continue;
+      const day = slot === "morning" ? addDays(today, -1) : today;
+      const { file, pages } = await this.printout(guild, userId, day, slot === "morning");
+      await member.send({ content: `${printNote(pages)}\n_\`/printout every_day: stop\` turns these off._`, files: [file] }).catch(() => {});
+    }
+  }
+
+  /** Sunday: everyone's own week by DM (screen time, games, habits, saves). Private, no AI. */
+  private async weeklyPersonal(guild: Guild): Promise<void> {
+    const tz = this.config.timezone;
+    const today = this.today();
+    const ids = new Set([...this.store.lifeUsers(guild.id).map((u) => u.user_id), ...this.screen.users(guild.id).map((u) => u.user_id), ...this.games.players(guild.id).map((p) => p.user_id)]);
+    for (const userId of ids) {
+      const member = guild.members.cache.get(userId);
+      if (!member) continue;
+      const week = await this.weekTotals(guild, userId, today);
+      const any = week.some((d) => d.totals.screenMin !== null || d.totals.gameMin || d.totals.habitsDone || d.totals.saves);
+      if (!any) continue;
+      const from = addDays(today, -6);
+      const goal = this.screen.user(guild.id, userId)?.goal_min ?? 0;
+      const screenText = screenSummary(this.screen.days(guild.id, userId, from, today), this.screen.apps(guild.id, userId, from, today), "this week", this.screen.days(guild.id, userId, addDays(from, -7), addDays(from, -1)), goal);
+      const now = Date.now();
+      const gameText = this.games.isTracked(guild.id, userId) ? gameSummary(this.games.sessions(guild.id, userId, now - 7 * DAY, now), tz, "this week") : "";
+      const text = [`📆 **Your week**, ${dayLabel(from)} to ${dayLabel(today)}`, weekLines(week), screenText, gameText, "_Only you see this. `/timeline` shows any day, `/printout` makes a page to print._"]
+        .filter(Boolean)
+        .join("\n\n");
+      const bars = week.map((d) => ({ label: dayLabel(d.day).split(",")[0]!, value: d.totals.screenMin ?? 0, extra: d.totals.gameMin || undefined }));
+      const files = bars.some((b) => b.value || b.extra) ? [new AttachmentBuilder(barChartPng(bars, "Your week", { goal: goal || undefined, legend: ["screen time", "games"] }), { name: "week.png" })] : [];
+      await member.send({ content: text.slice(0, 1990), files }).catch(() => {});
+    }
   }
 
   // ───────────────────────── welcome, tour, help ─────────────────────────
@@ -2204,6 +2554,7 @@ export class Dodo implements ConnectorBackend {
       { ok: this.presenceOn, label: "Presence Intent (needed for game time)", fix: "Developer Portal → your app → Bot → turn on Presence Intent → restart Dodo", optional: true },
       { ok: Boolean(life && life.digest !== "off"), label: "Your check-ins", fix: "`/tour` or `/life start`", optional: true },
       { ok: this.games.isTracked(guild.id, userId), label: "Your game time", fix: "`/games on`", optional: true },
+      { ok: this.screen.isOn(guild.id, userId), label: "Your screen time", fix: "`/screentime on`", optional: true },
       this.calendar
         ? { ok: Boolean(this.store.calendarFor(guild.id, userId)), label: "Your Google Calendar", fix: "`/calendar connect`", optional: true }
         : { ok: false, label: "Google Calendar", fix: "not set up on the server (docs/SETUP.md step 5)", optional: true },
@@ -2216,4 +2567,14 @@ export class Dodo implements ConnectorBackend {
     log("error:", err);
     return "Something broke on my end. Your message is saved — I'll try again later.";
   }
+}
+
+function hasImage(m: Message): boolean {
+  return [...m.attachments.values()].some((a) => (a.contentType ?? "").startsWith("image/") || /\.(png|jpe?g|webp|heic)$/i.test(a.name));
+}
+
+/** How to print it, in plain words. */
+function printNote(pages: number): string {
+  const sheets = pages > 2 ? "2 sheets this time (Sunday edition or a busy day)" : "1 sheet";
+  return `🖨️ **Your Dodo Daily is ready.** Open the file, tap **Share → Print**, and pick **double-sided** (flip on long edge): ${sheets}.`;
 }
