@@ -36,6 +36,18 @@ Every saved message is filed into a bucket (gifts, skin, meals, faith, wins, mon
 
 The bot needs **Manage Channels** and **Manage Roles** (to make the private categories). See [SETUP.md](SETUP.md), step 1.
 
+## The optimizer
+
+`/optimize` redesigns the server around the channels you actually use. It does everything the gardener does, plus:
+
+- **Ranks your areas** by your messages from the last 90 days (or everyone's with `/optimize for:everyone`, or when you've posted fewer than 20). The busiest areas move to the top, right under HQ, and the busiest channels go first inside each category.
+- **Grows busy areas**: your three busiest areas get up to two channels each that they're missing (Work gets #wins, Body gets #meals, Mind gets #reading…). Each new channel gets a topic and a short pinned intro.
+- **One clean style**: channel names become plain lowercase words with hyphens (`📚┃Quotes to Quote!` → `quotes-to-quote`); the category carries the emoji. A name is left alone if another channel already has the clean version.
+- **Fills empty topics** with one plain line about what the channel holds. Topics you wrote are never touched.
+- **#server-guide**: a pinned map of every public section and channel at the top of HQ, updated whenever the optimizer or gardener runs. Private 🔒 categories are left out of it.
+
+Same rules as the gardener: a preview first, nothing changes until you tap **Redesign it**, who can see what never changes, and **Undo** (or `/garden undo`) puts back names, places, order and topics, removes the guide and intros, and removes new channels nobody used.
+
 ## Check-ins
 
 Each person taps **Start all 52** (or **Start with 12 basics** ⭐) on the card in #today, or runs `/life start`.

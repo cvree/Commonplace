@@ -422,6 +422,10 @@ export interface Snapshot {
   categories: SavedChannel[];
   channels: SavedChannel[];
   created: { categories: string[]; channels: string[] };
+  /** Channel topics before the change (the optimizer fills empty ones). */
+  topics?: Record<string, string | null>;
+  /** Messages the bot posted (guides, intros), removed on undo. */
+  posts?: { channelId: string; messageId: string }[];
 }
 
 function saveOverwrites(ch: GuildChannel): SavedOverwrite[] {
@@ -437,12 +441,14 @@ function restoreOverwrites(list: SavedOverwrite[]): OverwriteResolvable[] {
 export function takeSnapshot(guild: Guild): Snapshot {
   const categories: SavedChannel[] = [];
   const channels: SavedChannel[] = [];
+  const topics: Record<string, string | null> = {};
   for (const ch of guild.channels.cache.values()) {
     if (ch.isThread()) continue;
     const saved = { id: ch.id, name: ch.name, parentId: ch.parentId, position: ch.position, overwrites: saveOverwrites(ch) };
     (ch.type === ChannelType.GuildCategory ? categories : channels).push(saved);
+    if ("topic" in ch) topics[ch.id] = (ch.topic as string | null) ?? null;
   }
-  return { categories, channels, created: { categories: [], channels: [] } };
+  return { categories, channels, created: { categories: [], channels: [] }, topics, posts: [] };
 }
 
 /** Move a channel without touching who can see it. */
@@ -463,7 +469,13 @@ export interface ApplyResult {
 }
 
 /** Carry out a plan. Take (and save) a snapshot first so it can be undone; new channels are added to it as they're made. */
-export async function applyGarden(guild: Guild, plan: GardenPlan, members: Member[], opts: { archive: boolean }, snapshot: Snapshot): Promise<ApplyResult> {
+export async function applyGarden(
+  guild: Guild,
+  plan: GardenPlan,
+  members: Member[],
+  opts: { archive: boolean; rank?: (id: string, name: string) => number },
+  snapshot: Snapshot,
+): Promise<ApplyResult> {
   await guild.channels.fetch();
   const result: ApplyResult = { snapshot, created: [], moved: 0, archived: 0, errors: [] };
   const me = guild.members.me!;
@@ -553,7 +565,7 @@ export async function applyGarden(guild: Guild, plan: GardenPlan, members: Membe
     await guild.channels.setPositions(all.map((id, position) => ({ channel: id, position })));
   });
   await step("order channels", async () => {
-    const rank = (id: string, name: string) => {
+    const byLife = (id: string, name: string) => {
       const p = plan.placements.find((x) => x.channelId === id);
       const coll = p?.collection ?? result.created.find((c) => c.id === id)?.collection ?? null;
       if (isInboxLike(name)) return -3;
@@ -562,6 +574,7 @@ export async function applyGarden(guild: Guild, plan: GardenPlan, members: Membe
       const i = COLLECTIONS.findIndex((c) => c.key === coll);
       return i === -1 ? 99 : i;
     };
+    const rank = opts.rank ?? byLife;
     const positions: { channel: string; position: number }[] = [];
     for (const id of catFor.values()) {
       const kids = [...guild.channels.cache.filter((c) => c.parentId === id).values()].sort(
@@ -605,6 +618,20 @@ export async function undoGarden(guild: Guild, snap: Snapshot, isUnused: (channe
       if (ch.parentId !== parent) await moveKeepingAccess(ch, parent);
       if (ch.name !== c.name) await ch.setName(c.name, "Dodo undo");
       if (JSON.stringify(saveOverwrites(ch)) !== JSON.stringify(c.overwrites)) await ch.permissionOverwrites.set(restoreOverwrites(c.overwrites));
+    });
+  }
+  for (const post of snap.posts ?? []) {
+    const ch = guild.channels.cache.get(post.channelId);
+    if (!ch?.isTextBased()) continue;
+    await step("remove a guide post", async () => {
+      await ch.messages.delete(post.messageId).catch(() => undefined);
+    });
+  }
+  for (const [id, topic] of Object.entries(snap.topics ?? {})) {
+    const ch = guild.channels.cache.get(id);
+    if (!ch || !("setTopic" in ch) || !("topic" in ch) || (ch.topic ?? null) === topic) continue;
+    await step(`restore the topic of #${ch.name}`, async () => {
+      await (ch as GuildChannel & { setTopic(t: string | null, reason?: string): Promise<unknown> }).setTopic(topic, "Dodo undo");
     });
   }
   for (const id of snap.created.channels) {

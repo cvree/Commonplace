@@ -13,6 +13,16 @@ export const commandData = [
     .addSubcommand((s) => s.setName("undo").setDescription("Put the server back the way it was before the last tidy-up"))
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
   new SlashCommandBuilder()
+    .setName("optimize")
+    .setDescription("Redesign the server around the channels you use most: preview first, one tap to undo")
+    .addStringOption((o) =>
+      o
+        .setName("for")
+        .setDescription("Whose activity to build around (default: yours)")
+        .addChoices({ name: "me", value: "me" }, { name: "everyone", value: "everyone" }),
+    )
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder()
     .setName("life")
     .setDescription("Your 52 life systems")
     .addSubcommand((s) => s.setName("board").setDescription("All your systems by life area, with streaks"))

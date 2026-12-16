@@ -345,6 +345,14 @@ export class Store {
     return new Map(rows.map((r) => [r.channel_id, r.n]));
   }
 
+  /** One person's messages per channel since a time. */
+  authorMessageCountsSince(guildId: string, authorId: string, since: number): Map<string, number> {
+    const rows = this.db
+      .prepare("SELECT channel_id, COUNT(*) n FROM messages WHERE guild_id = ? AND author_id = ? AND created_at >= ? GROUP BY channel_id")
+      .all(guildId, authorId, since) as { channel_id: string; n: number }[];
+    return new Map(rows.map((r) => [r.channel_id, r.n]));
+  }
+
   channelsWithMode(guildId: string, mode: ChannelMode): string[] {
     return (
       this.db.prepare("SELECT id FROM channels WHERE guild_id = ? AND mode = ?").all(guildId, mode) as {

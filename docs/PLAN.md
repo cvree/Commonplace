@@ -195,6 +195,7 @@ It's a real taste of "post → AI files and replies". Limits: it runs only while
 - ✅ Accuracy kit: `npm run eval` scores the sorter on 55 labeled examples (add your own to make it real)
 - ✅ **Life areas**: every bucket and channel belongs to Body, Heart, Mind, People, Work, Money or Home (plus HQ and Goals). 23 buckets now, including meals, mood, faith, learning, decisions, wins, career, money, home, people and tastes. See [LIFE.md](LIFE.md)
 - ✅ **The gardener**: `/setup` or `/garden plan` sorts existing channels into life areas, archives quiet ones (never deletes), fills empty areas, previews first, and keeps who-can-see-what unchanged. One-tap undo from a saved snapshot. Monthly suggestions on the 1st
+- ✅ **The optimizer**: `/optimize` ranks areas by the last 90 days of messages, puts the busiest on top, adds missing channels to the busiest areas, tidies names, fills empty topics, pins a #server-guide map, and undoes like the gardener
 - ✅ **52 life systems**: morning and evening check-ins with tap-to-check buttons, a setup queue (2 at a time), weekly, monthly, quarterly, seasonal and yearly rounds on their day, streaks, `/life board`, and a Sunday scorecard per person
 - ✅ **Birthdays**: picked up from plain talk or `/birthday`; pings a week early with saved gift ideas, and again on the day
 - ✅ Decision follow-ups after 3 months, a low-mood playlist from your own saved songs, and a packing list that learns
