@@ -30,7 +30,7 @@ import { triage, planFor, type TriageInput, type TriageItem } from "./triage.js"
 import { extractUrls, platformOf, renderSummary, summarizeLink, worthSummarizing } from "./links.js";
 import { answerQuestion, jumpLink, searchQuery, splitByAudience } from "./answer.js";
 import { renderList } from "./lists.js";
-import { askModal, billChecklist, guideFor, guidePath, listLines, nextDaily, nextMonthly, parseBills, parseBirthdayLines, parseTime, renderGuide, timeLabel, type Ask } from "./life/guides.js";
+import { askModal, billChecklist, guideFor, guidePath, listLines, nextDaily, nextMonthly, parseBills, parseBirthdayLines, parseTime, renderWalkthrough, timeLabel, type Ask } from "./life/guides.js";
 import { weeklyReview } from "./review.js";
 import {
   applyGarden,
@@ -1147,7 +1147,7 @@ export class Dodo implements ConnectorBackend {
     if (!s) return void i.update(this.digestView(rec));
     this.store.setSystemOn(guildId, i.user.id, s.id, true);
     this.store.setState(`guide-guild:${i.user.id}`, guildId);
-    await i.reply({ ...renderGuide(s, i.user.id, 0, null, { note: `➕ **${s.name}** added. Let's get it set up.`, vars: this.guideVars(guildId, i.user.id) }), ephemeral: true });
+    await i.reply({ ...renderWalkthrough(s, i.user.id, 0, null, { note: `➕ **${s.name}** added. Let's get it set up.`, vars: this.guideVars(guildId, i.user.id) }), ephemeral: true });
     await i.message.edit({ ...this.digestView(rec), allowedMentions: { parse: [] } }).catch(() => {});
   }
 
@@ -1190,13 +1190,13 @@ export class Dodo implements ConnectorBackend {
       this.store.setState(`guide-guild:${uid}`, guildId);
       const saved = this.guideProgress(guildId, uid, sid);
       const note = saved.step > 0 ? "▶️ Picking up where you left off." : undefined;
-      return void i.reply({ ...renderGuide(s, uid, saved.step, saved.choice, { note, vars: vars() }), ephemeral: true });
+      return void i.reply({ ...renderWalkthrough(s, uid, saved.step, saved.choice, { note, vars: vars() }), ephemeral: true });
     }
     if (action === "gn" || action === "gc") {
       const step = action === "gc" ? Number(x) + 1 : Math.max(0, Number(x));
       const choice = choiceOf(y);
       this.saveGuideProgress(guildId, uid, sid, step, choice);
-      return void i.update(renderGuide(s, uid, step, choice, { vars: vars() }));
+      return void i.update(renderWalkthrough(s, uid, step, choice, { vars: vars() }));
     }
     if (action === "ga") {
       const st = guidePath(guideFor(s), choiceOf(y))[Number(x)];
@@ -1239,7 +1239,7 @@ export class Dodo implements ConnectorBackend {
     // A form that didn't work stays on the same screen so they can try again.
     const step = note.startsWith("⚠️") ? Number(x) : next;
     this.saveGuideProgress(guildId, uid, sid, step, choice);
-    const view = renderGuide(s, uid, step, choice, { note, vars: this.guideVars(guildId, uid) });
+    const view = renderWalkthrough(s, uid, step, choice, { note, vars: this.guideVars(guildId, uid) });
     if (i.isFromMessage()) await i.update(view);
     else await i.reply({ ...view, ephemeral: true });
   }
@@ -1361,7 +1361,7 @@ export class Dodo implements ConnectorBackend {
       if (!s) return void i.reply({ content: "I don't know that one. Try a number from 1 to 52.", ephemeral: true });
       this.store.setState(`guide-guild:${i.user.id}`, guild.id);
       const saved = this.guideProgress(guild.id, i.user.id, s.id);
-      return void i.reply({ ...renderGuide(s, i.user.id, saved.step, saved.choice, { vars: this.guideVars(guild.id, i.user.id) }), ephemeral: true });
+      return void i.reply({ ...renderWalkthrough(s, i.user.id, saved.step, saved.choice, { vars: this.guideVars(guild.id, i.user.id) }), ephemeral: true });
     }
     if (sub === "system") {
       const s = findSystem(i.options.getString("name", true));

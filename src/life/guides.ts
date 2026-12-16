@@ -462,7 +462,7 @@ export const ASK_LABEL: Record<Ask, string> = {
 };
 
 /** One screen of a walkthrough: the text and its buttons. */
-export function renderGuide(
+export function renderWalkthrough(
   s: LifeSystem,
   uid: string,
   step: number,

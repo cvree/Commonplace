@@ -16,7 +16,7 @@ import {
   parseBills,
   parseBirthdayLines,
   parseTime,
-  renderGuide,
+  renderWalkthrough,
   type Ask,
 } from "../src/life/guides.js";
 import { Dodo } from "../src/bot.js";
@@ -25,7 +25,7 @@ import { FakeBrain, freshStore } from "./helpers.js";
 
 const UID = "123456789012345678";
 
-function checkView(view: ReturnType<typeof renderGuide>, where: string) {
+function checkView(view: ReturnType<typeof renderWalkthrough>, where: string) {
   assert.ok(view.content.length <= 2000, `${where}: text fits`);
   assert.ok(view.components.length <= 5, `${where}: at most 5 rows`);
   for (const row of view.components) {
@@ -52,7 +52,7 @@ test("every system has a walkthrough, and every screen on every path fits Discor
     const choices = forks.length ? forks[0]!.choose!.map((o) => o.id) : [null];
     for (const c of [null, ...choices]) {
       const path = guidePath(g, c);
-      for (let i = 0; i < path.length; i++) checkView(renderGuide(s, UID, i, c, { vars: { bills: "☐ Rent", inner: "Mom", dates: "• Picnic" } }), `${s.name} step ${i + 1} (${c ?? "no pick"})`);
+      for (let i = 0; i < path.length; i++) checkView(renderWalkthrough(s, UID, i, c, { vars: { bills: "☐ Rent", inner: "Mom", dates: "• Picnic" } }), `${s.name} step ${i + 1} (${c ?? "no pick"})`);
     }
   }
 });
@@ -66,7 +66,7 @@ test("all 52 systems have a hand-written walkthrough; anything new falls back to
 
 test("a fork waits for a pick, then continues down that path", () => {
   const s = SYSTEMS.find((x) => x.id === "password-manager")!;
-  const first = renderGuide(s, UID, 0, null);
+  const first = renderWalkthrough(s, UID, 0, null);
   assert.match(first.content, /· step 1\n/);
   assert.doesNotMatch(first.content, / of \d/); // the total depends on the pick
   const ids = first.components.flatMap((r) => (r.toJSON().components as { custom_id?: string }[]).map((b) => b.custom_id ?? ""));
@@ -76,23 +76,23 @@ test("a fork waits for a pick, then continues down that path", () => {
   const nextBtn = first.components.flatMap((r) => r.toJSON().components as { custom_id?: string; disabled?: boolean }[]).find((b) => b.custom_id === next)!;
   assert.equal(nextBtn.disabled, true, "can't skip past the fork");
 
-  const bw = renderGuide(s, UID, 1, "bitwarden");
+  const bw = renderWalkthrough(s, UID, 1, "bitwarden");
   assert.match(bw.content, /Install it/);
   assert.match(bw.content, /step 2 of 7/);
   assert.ok(bw.components.some((r) => (r.toJSON().components as { url?: string }[]).some((b) => b.url === "https://bitwarden.com/download/")));
-  const end = renderGuide(s, UID, 6, "bitwarden");
+  const end = renderWalkthrough(s, UID, 6, "bitwarden");
   assert.ok(end.components.some((r) => (r.toJSON().components as { custom_id?: string }[]).some((b) => b.custom_id === `life:gd:${UID}:password-manager:fin`)));
 });
 
 test("lines with what you typed show it, or drop out if there's nothing yet", () => {
   const s = SYSTEMS.find((x) => x.id === "bill-autopay")!;
-  assert.doesNotMatch(renderGuide(s, UID, 1, null).content, /\{bills\}/);
-  assert.match(renderGuide(s, UID, 1, null, { vars: { bills: billChecklist(parseBills("Rent - 1st\nPhone 15")) } }).content, /☐ Rent \(due the 1st\)\n☐ Phone \(due the 15th\)/);
+  assert.doesNotMatch(renderWalkthrough(s, UID, 1, null).content, /\{bills\}/);
+  assert.match(renderWalkthrough(s, UID, 1, null, { vars: { bills: billChecklist(parseBills("Rent - 1st\nPhone 15")) } }).content, /☐ Rent \(due the 1st\)\n☐ Phone \(due the 15th\)/);
 });
 
 test("a form screen has a ✍️ button that opens a form", () => {
   const s = SYSTEMS.find((x) => x.id === "birthday-reminders")!;
-  const v = renderGuide(s, UID, 0, null);
+  const v = renderWalkthrough(s, UID, 0, null);
   assert.ok(v.components.some((r) => (r.toJSON().components as { custom_id?: string }[]).some((b) => b.custom_id === `life:ga:${UID}:birthday-reminders:0:-`)));
   for (const ask of Object.keys(ASK_LABEL) as Ask[]) {
     const m = askModal(ask, `life:m:${UID}:birthday-reminders:0:-`).toJSON();
