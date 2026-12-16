@@ -1,5 +1,7 @@
 // All settings come from environment variables (see .env.example).
 
+import { dirname, join } from "node:path";
+
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
   if (value === undefined || value === "") {
@@ -29,6 +31,10 @@ export interface Config {
   smart: ModelLimits;
   timezone: string;
   dbPath: string;
+  /** Folder for nightly database copies (null = no backups). */
+  backupDir: string | null;
+  /** How many nightly copies to keep. */
+  backupKeep: number;
   /** Requests per day kept free for live questions; history filing only uses what's left. */
   dailyReserve: number;
   reviewDay: number; // 0 = Sunday
@@ -44,6 +50,15 @@ export interface Config {
   googleServiceAccountFile: string | null;
   /** Connector for the Gemini app / Claude (off unless a secret is set). */
   connector: { port: number; secret: string; ownerId: string } | null;
+}
+
+function backupDir(): string | null {
+  const set = process.env.BACKUP_DIR;
+  if (set === "off") return null;
+  if (set) return set;
+  const db = process.env.DB_PATH || "data/dodo.db";
+  if (db === ":memory:") return null;
+  return join(dirname(db), "backups");
 }
 
 export function loadConfig(): Config {
@@ -62,6 +77,8 @@ export function loadConfig(): Config {
     },
     timezone: env("TIMEZONE", "America/Los_Angeles"),
     dbPath: env("DB_PATH", "data/dodo.db"),
+    backupDir: backupDir(),
+    backupKeep: num("BACKUP_KEEP", 7),
     dailyReserve: num("DAILY_RESERVE", 150),
     reviewDay: num("REVIEW_DAY", 0),
     reviewHour: num("REVIEW_HOUR", 18),

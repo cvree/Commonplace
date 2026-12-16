@@ -176,6 +176,9 @@ Each channel has a mode:
 
 | Problem | Fix |
 |---|---|
+| Log says "Dodo couldn't start" | It names the fix: a new bot token, or the two intents in step 1.2. Then `sudo systemctl restart dodo` |
+| Log warns a Gemini model isn't available | Pick a current model name from <https://ai.google.dev/gemini-api/docs/models>, set `GEMINI_FAST_MODEL` / `GEMINI_SMART_MODEL` in `.env`, restart |
+| Need to restore the database | A copy is saved every night in `data/backups` (last 7 days). `sudo systemctl stop dodo`, copy one over `data/dodo.db`, delete `data/dodo.db-wal` and `data/dodo.db-shm`, then start it again |
 | Bot is online but ignores messages | Turn on **Message Content Intent** (step 1.2), then `sudo systemctl restart dodo` |
 | "Used up today's AI budget" | Normal on heavy days on the free tier. Everything is saved and gets filed after midnight Pacific. Turning on your AI Pro credits (step 2) mostly ends this. |
 | Gemini says it can't reach the connector | Check step 6.1 (HTTP/HTTPS boxes), then `sudo systemctl status caddy` |
