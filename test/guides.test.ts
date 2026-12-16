@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SYSTEMS } from "../src/life/systems.js";
-import { digestFor, type UserSystemState } from "../src/life/schedule.js";
+import { digestFor, needsSetup, nextSuggestion, setupQueue, type LogRow, type UserSystemState } from "../src/life/schedule.js";
 import { renderDigest, type DigestRecord } from "../src/life/ui.js";
 import {
   ASK_LABEL,
@@ -57,9 +57,10 @@ test("every system has a walkthrough, and every screen on every path fits Discor
   }
 });
 
-test("systems without a hand-written guide get one screen per step", () => {
-  const s = SYSTEMS.find((x) => !GUIDES[x.id])!;
-  assert.equal(guidePath(guideFor(s), null).length, s.steps.length);
+test("all 52 systems have a hand-written walkthrough; anything new falls back to one screen per step", () => {
+  assert.deepEqual(SYSTEMS.filter((x) => !GUIDES[x.id]).map((x) => x.name), []);
+  const made = { ...SYSTEMS[0]!, id: "brand-new", steps: ["One", "Two", "Three"] };
+  assert.equal(guidePath(guideFor(made), null).length, 3);
   for (const id of Object.keys(GUIDES)) assert.ok(SYSTEMS.some((x) => x.id === id), `${id} is a real system`);
 });
 
@@ -148,7 +149,7 @@ test("setup items in a check-in open a walkthrough instead of a bare checkbox", 
   const setup = buttons.find((b) => b.custom_id === `life:g:${UID}:birthday-reminders`);
   assert.ok(setup, "Birthday Reminders opens its walkthrough");
   assert.equal(setup!.label, "Set up Birthday Reminders");
-  assert.match(view.content, /walks you through it/);
+  assert.match(view.content, /walk you through it/);
   // Done setups go green and stop opening the walkthrough.
   const doneView = renderDigest(rec, new Set(["birthday-reminders"]), new Set());
   const doneBtn = doneView.components.flatMap((r) => r.toJSON().components as { custom_id?: string; disabled?: boolean }[]).find((b) => b.custom_id === `life:g:${UID}:birthday-reminders`)!;
@@ -191,10 +192,51 @@ test("tapping Start twice (or Start during check-in time) redraws one check-in i
 
   assert.equal(sent.length, 1, "only one Morning message was posted");
   assert.ok(edits.length >= 1, "the existing one was redrawn");
-  assert.match(edits[0]!, /Life Dinner/);
+  assert.match(edits[0]!, /Gift Ideas List/);
   assert.doesNotMatch(edits[0]!, /Focus Blocker/);
   // The evening one is separate.
   await post(guild, UID, "evening", day);
   assert.equal(sent.length, 2);
   await bot["client"].destroy();
+});
+
+test("new habits ask to be set up first; once set up (or used) they're a one-tap checkbox", () => {
+  const states = new Map<string, UserSystemState>(SYSTEMS.map((s) => [s.id, { on: Boolean(s.basic), lastHandled: null }]));
+  const d = digestFor("morning", states, "2026-12-16", "2026-12-16");
+  const rec: DigestRecord = { guild: "g", uid: UID, mention: false, name: "Sam", day: "2026-12-16", slot: "morning", habits: d.habits.map((s) => s.id), due: [], setup: [] };
+  const fresh = new Set(rec.habits.filter((id) => needsSetup(SYSTEMS.find((s) => s.id === id)!, states.get(id), new Set(["hydration"]))));
+  assert.deepEqual([...fresh], ["minimum-workout"]);
+  const view = renderDigest(rec, new Set(), new Set(), fresh);
+  const btns = view.components.flatMap((r) => r.toJSON().components as { custom_id?: string; label?: string }[]);
+  assert.ok(btns.some((b) => b.custom_id === `life:g:${UID}:minimum-workout` && b.label === "Set up Workout"));
+  assert.ok(btns.some((b) => b.custom_id === `life:d:${UID}:hydration:2026-12-16`));
+  assert.match(view.content, /Minimum Viable Workout 🆕/);
+  // Someone who already checked it off before isn't asked again.
+  assert.equal(needsSetup(SYSTEMS.find((s) => s.id === "minimum-workout")!, { on: true, lastHandled: "2026-12-10" }, new Set()), false);
+});
+
+test("run-as-you-go systems queue for setup until they're set up or used", () => {
+  const states = new Map<string, UserSystemState>(SYSTEMS.map((s) => [s.id, { on: s.id === "gift-ideas-list" || s.id === "password-manager", lastHandled: null }]));
+  assert.deepEqual(setupQueue(states).map((s) => s.id), ["password-manager"]);
+  assert.deepEqual(setupQueue(states, new Set()).map((s) => s.id), ["password-manager", "gift-ideas-list"]);
+  assert.deepEqual(setupQueue(states, new Set(["gift-ideas-list"])).map((s) => s.id), ["password-manager"]);
+});
+
+test("one new system is suggested a week at a time, once current habits stick", () => {
+  const small = new Set(["hydration", "minimum-workout", "home-reset"]);
+  const states = new Map<string, UserSystemState>(SYSTEMS.map((s) => [s.id, { on: small.has(s.id), lastHandled: null }]));
+  const logs = (days: number): LogRow[] => {
+    const out: LogRow[] = [];
+    for (let i = 0; i < days; i++) for (const id of small) out.push({ system_id: id, day: `2026-12-${String(16 - i).padStart(2, "0")}`, result: "done" });
+    return out;
+  };
+  assert.equal(nextSuggestion(states, logs(7), "2026-12-16", "2026-12-14", null), null, "too soon after starting");
+  assert.equal(nextSuggestion(states, logs(2), "2026-12-16", "2026-12-01", null), null, "not sticking yet");
+  const pick = nextSuggestion(states, logs(7), "2026-12-16", "2026-12-01", null);
+  assert.equal(pick?.id, "birthday-reminders", "basics come first");
+  assert.equal(nextSuggestion(states, logs(7), "2026-12-16", "2026-12-01", "2026-12-12"), null, "once a week at most");
+  const view = renderDigest({ guild: "g", uid: UID, mention: false, name: "Sam", day: "2026-12-16", slot: "morning", habits: [], due: [], setup: [], suggest: pick!.id }, new Set(), new Set());
+  assert.match(view.content, /Ready for one more\? 🎂 \*\*Birthday Reminders\*\*/);
+  const ids = view.components.flatMap((r) => (r.toJSON().components as { custom_id?: string }[]).map((b) => b.custom_id));
+  assert.ok(ids.includes(`life:add:${UID}:birthday-reminders`) && ids.includes(`life:no:${UID}`));
 });

@@ -47,7 +47,7 @@ import {
   type Snapshot,
 } from "./garden.js";
 import { SYSTEMS, findSystem, playbook, system } from "./life/systems.js";
-import { addDays, digestFor, scorecard, type Slot } from "./life/schedule.js";
+import { SMALL_START, addDays, digestFor, needsSetup, nextSuggestion, scorecard, startsWithSetup, type Slot } from "./life/schedule.js";
 import { birthdayLabel, packingList, parseBirthday, renderBoard, renderDigest, startCard, systemLine, upcomingBirthdays, type DigestRecord } from "./life/ui.js";
 import { commandData } from "./commands.js";
 import { discordTime, localClock, nextRepeat, type Repeat } from "./time.js";
@@ -991,7 +991,17 @@ export class Dodo implements ConnectorBackend {
     const u = this.store.lifeUser(guild.id, userId);
     const member = guild.members.cache.get(userId);
     if (!u || u.digest === "off" || !member) return;
-    const d = digestFor(slot, this.store.lifeStates(guild.id, userId), day, u.start_day);
+    const states = this.store.lifeStates(guild.id, userId);
+    const d = digestFor(slot, states, day, u.start_day, 2, this.setUpIds(guild.id, userId));
+    let suggest: string | undefined;
+    if (slot === "morning") {
+      const key = `life-suggest:${guild.id}:${userId}`;
+      const pick = nextSuggestion(states, this.store.lifeLogs(guild.id, userId, addDays(day, -8)), day, u.start_day, this.store.getState(key));
+      if (pick) {
+        suggest = pick.id;
+        this.store.setState(key, day); // offered at most once a week, tapped or not
+      }
+    }
     if (!d.habits.length && !d.due.length && !d.setup.length) return;
     const todayId = u.digest === "today" ? this.namedChannel(guild.id, "today") : null;
     const todayCh = todayId ? this.client.channels.cache.get(todayId) : null;
@@ -1005,6 +1015,7 @@ export class Dodo implements ConnectorBackend {
       habits: d.habits.map((s) => s.id),
       due: d.due.map((s) => s.id),
       setup: d.setup.map((s) => s.id),
+      ...(suggest ? { suggest } : {}),
     };
     // One check-in per person per slot per day. Tapping Start again, or Start landing in the check-in hour,
     // used to post a second (and third) copy; now the first one is redrawn in place instead.
@@ -1018,7 +1029,7 @@ export class Dodo implements ConnectorBackend {
         const old = await this.fetchMessage(channelId, messageId);
         if (old) {
           const keep = JSON.parse(this.store.getState(`digest:${old.id}`) ?? "null") as DigestRecord | null;
-          const merged: DigestRecord = { ...rec, mention: keep?.mention ?? rec.mention };
+          const merged: DigestRecord = { ...rec, mention: keep?.mention ?? rec.mention, suggest: rec.suggest ?? keep?.suggest };
           this.store.setState(`digest:${old.id}`, JSON.stringify(merged));
           await old.edit({ ...this.digestView(merged), allowedMentions: { parse: [] } });
           return;
@@ -1053,17 +1064,27 @@ export class Dodo implements ConnectorBackend {
     const logs = this.store.lifeLogs(rec.guild, rec.uid, rec.day).filter((l) => l.day === rec.day);
     const done = new Set(logs.filter((l) => l.result === "done").map((l) => l.system_id));
     const skipped = new Set(logs.filter((l) => l.result === "skip").map((l) => l.system_id));
-    return renderDigest(rec, done, skipped);
+    const states = this.store.lifeStates(rec.guild, rec.uid);
+    const setUp = this.setUpIds(rec.guild, rec.uid);
+    const fresh = new Set([...rec.habits, ...rec.due].filter((id) => needsSetup(system(id)!, states.get(id), setUp)));
+    return renderDigest(rec, done, skipped, fresh);
+  }
+
+  /** Systems whose walkthrough this person finished (or said they already had). */
+  private setUpIds(guildId: string, userId: string): Set<string> {
+    return new Set(SYSTEMS.filter((s) => this.store.getState(`setup:${guildId}:${userId}:${s.id}`)).map((s) => s.id));
   }
 
   /** Turn someone's systems on: all 52, or the 12 basics. */
-  private startLife(guild: Guild, member: GuildMember, which: "all" | "basic"): string {
+  private startLife(guild: Guild, member: GuildMember, which: "all" | "basic" | "small"): string {
     const fresh = !this.store.lifeUser(guild.id, member.id);
     this.store.setLifeUser(guild.id, member.id, member.displayName, this.today());
-    for (const s of SYSTEMS) this.store.setSystemOn(guild.id, member.id, s.id, which === "all" || Boolean(s.basic));
-    const n = which === "all" ? 52 : SYSTEMS.filter((s) => s.basic).length;
+    const pick = (s: (typeof SYSTEMS)[number]) => (which === "all" ? true : which === "basic" ? Boolean(s.basic) : SMALL_START.includes(s.id));
+    for (const s of SYSTEMS) this.store.setSystemOn(guild.id, member.id, s.id, pick(s));
+    const n = SYSTEMS.filter(pick).length;
     const where = this.namedChannel(guild.id, "today");
-    return `${fresh ? "🚀" : "🔁"} ${n} systems on. Check-ins come at ${this.config.morningHour}:00 and ${this.config.eveningHour}:00${where ? ` in <#${where}>` : " by DM"}. Here's your first one.`;
+    const more = which === "all" ? "" : " Once they stick, I'll suggest one more each week.";
+    return `${fresh ? "🚀" : "🔁"} ${n} ${which === "small" ? "habits" : "systems"} on. Check-ins come at ${this.config.morningHour}:00 and ${this.config.eveningHour}:00${where ? ` in <#${where}>` : " by DM"}. Anything new walks you through setting it up.${more} Here's your first one.`;
   }
 
   private async onLifeButton(i: ButtonInteraction): Promise<void> {
@@ -1071,13 +1092,14 @@ export class Dodo implements ConnectorBackend {
     if (action === "start") {
       if (!i.guild) return;
       const member = await i.guild.members.fetch(i.user.id);
-      await i.reply({ content: this.startLife(i.guild, member, a === "all" ? "all" : "basic"), ephemeral: true });
+      await i.reply({ content: this.startLife(i.guild, member, a === "all" ? "all" : a === "small" ? "small" : "basic"), ephemeral: true });
       const clock = localClock(this.config.timezone);
       await this.postDigest(i.guild, i.user.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date);
       return;
     }
     if (i.user.id !== a) return void i.reply({ content: "That check-in is someone else's. Tap your own 🙂", ephemeral: true });
     if (action?.startsWith("g")) return this.onGuideButton(i);
+    if (action === "add" || action === "no") return this.onSuggestButton(i, action, b);
     const raw = this.store.getState(`digest:${i.message.id}`);
     const rec = raw ? (JSON.parse(raw) as DigestRecord) : null;
     const guildId = rec?.guild ?? i.guildId;
@@ -1109,6 +1131,24 @@ export class Dodo implements ConnectorBackend {
     if (action === "d" && already?.result === "done") this.store.unlogSystem(guildId, i.user.id, b!, day);
     else this.store.logSystem(guildId, i.user.id, b!, day, action === "d" ? "done" : "skip");
     await i.update(this.digestView(rec));
+  }
+
+  /** ➕ Add / Not now on a suggested new system. */
+  private async onSuggestButton(i: ButtonInteraction, action: "add" | "no", systemId: string | undefined): Promise<void> {
+    const raw = this.store.getState(`digest:${i.message.id}`);
+    const rec = raw ? (JSON.parse(raw) as DigestRecord) : null;
+    const guildId = rec?.guild ?? i.guildId;
+    if (!rec || !guildId) return void i.reply({ content: "That check-in has expired.", ephemeral: true });
+    this.store.setState(`life-suggest:${guildId}:${i.user.id}`, this.today());
+    delete rec.suggest;
+    this.store.setState(`digest:${i.message.id}`, JSON.stringify(rec));
+    if (action === "no") return void i.update(this.digestView(rec));
+    const s = systemId ? system(systemId) : undefined;
+    if (!s) return void i.update(this.digestView(rec));
+    this.store.setSystemOn(guildId, i.user.id, s.id, true);
+    this.store.setState(`guide-guild:${i.user.id}`, guildId);
+    await i.reply({ ...renderGuide(s, i.user.id, 0, null, { note: `➕ **${s.name}** added. Let's get it set up.`, vars: this.guideVars(guildId, i.user.id) }), ephemeral: true });
+    await i.message.edit({ ...this.digestView(rec), allowedMentions: { parse: [] } }).catch(() => {});
   }
 
   // ───────────────────────── setup walkthroughs ─────────────────────────
@@ -1171,9 +1211,16 @@ export class Dodo implements ConnectorBackend {
       });
     }
     if (action === "gd") {
-      this.store.logSystem(guildId, uid, sid, this.today(), "done");
+      // One-time setups (and first rounds) are done now. Habits are ready: from here on they're a simple tap.
+      const oneTime = startsWithSetup(s);
+      if (oneTime) this.store.logSystem(guildId, uid, sid, this.today(), "done");
+      this.store.setState(`setup:${guildId}:${uid}:${sid}`, this.today());
       this.store.setState(`guide:${guildId}:${uid}:${sid}`, JSON.stringify({ step: 0, choice: null }));
-      const msg = x === "had" ? `✅ Great, **${s.name}** is already done. Checked off.` : `🎉 **${s.name}** is set up. Nice work. I checked it off for you.`;
+      const msg = oneTime
+        ? x === "had"
+          ? `✅ Great, **${s.name}** is already done. Checked off.`
+          : `🎉 **${s.name}** is set up. Nice work. I checked it off for you.`
+        : `🎉 **${s.name}** is ready. From now on it's one tap on your check-in when you've done it.`;
       await i.update({ content: msg, components: [] });
       await this.refreshDigests(guildId, uid);
     }
@@ -1187,7 +1234,7 @@ export class Dodo implements ConnectorBackend {
     const choice = y && y !== "-" ? y : null;
     const st = s ? guidePath(guideFor(s), choice)[Number(x)] : undefined;
     if (!s || !guildId || !st?.ask || i.user.id !== uid) return void i.reply({ content: "That form has expired. Try `/life guide`.", ephemeral: true });
-    const note = this.saveGuideAnswer(st.ask, guildId, uid, i);
+    const note = this.saveGuideAnswer(st.ask, guildId, uid, i, s);
     const next = Math.min(Number(x) + 1, guidePath(guideFor(s), choice).length - 1);
     // A form that didn't work stays on the same screen so they can try again.
     const step = note.startsWith("⚠️") ? Number(x) : next;
@@ -1197,7 +1244,7 @@ export class Dodo implements ConnectorBackend {
     else await i.reply({ ...view, ephemeral: true });
   }
 
-  private saveGuideAnswer(ask: Ask, guildId: string, uid: string, i: ModalSubmitInteraction): string {
+  private saveGuideAnswer(ask: Ask, guildId: string, uid: string, i: ModalSubmitInteraction, s: NonNullable<ReturnType<typeof system>>): string {
     const get = (id: string) => {
       try {
         return i.fields.getTextInputValue(id) ?? "";
@@ -1211,7 +1258,7 @@ export class Dodo implements ConnectorBackend {
     const channel = this.namedChannel(guildId, "reminders", "today") ?? i.channelId ?? "";
     // One reminder per walkthrough form; filling it in again replaces it.
     const remind = (text: string, dueAt: number, repeat: "daily" | "weekdays" | "monthly") => {
-      const key = `guide-rem:${guildId}:${uid}:${ask}`;
+      const key = `guide-rem:${guildId}:${uid}:${ask}${ask === "remind-daily" ? `:${s.id}` : ""}`;
       const old = Number(this.store.getState(key));
       if (old) this.store.finishReminder(old);
       const id = this.store.addReminder({ guild_id: guildId, user_id: uid, channel_id: channel, text, due_at: dueAt, repeat, source_message_id: null });
@@ -1261,6 +1308,18 @@ export class Dodo implements ConnectorBackend {
         this.store.setState(`inner:${guildId}:${uid}`, JSON.stringify(names));
         return `🫶 Saved your ${names.length} people.`;
       }
+      case "remind-daily": {
+        const t = parseTime(get("time"));
+        if (!t) return "⚠️ I couldn't read that time. Try `12:30pm` or `9am`.";
+        remind(`${s.emoji} ${s.name}: ${s.what}`, nextDaily(tz, today, now, t.hour, t.minute), "daily");
+        return `⏰ Done. I'll ping you at ${timeLabel(t)} every day.`;
+      }
+      case "packing-extras": {
+        const list = this.packingExtras(guildId, uid);
+        const add = listLines(get("text"), 20).filter((x) => !list.some((y) => y.toLowerCase() === x.toLowerCase()));
+        this.store.setState(`packing:${guildId}:${uid}`, JSON.stringify([...list, ...add].slice(-40)));
+        return add.length ? `🧳 Added ${add.length} to your packing list.` : "🧳 Those are already on your list.";
+      }
       case "date-ideas": {
         const prev = JSON.parse(this.store.getState(`dates:${guildId}:${uid}`) ?? "[]") as string[];
         const add = listLines(get("text"), 30).filter((d) => !prev.some((p) => p.toLowerCase() === d.toLowerCase()));
@@ -1289,7 +1348,8 @@ export class Dodo implements ConnectorBackend {
     if (sub === "start") {
       await i.deferReply({ ephemeral: true }); // answer Discord within its 3-second window first
       const member = await guild.members.fetch(i.user.id);
-      const which = i.options.getString("which") === "basic" ? "basic" : "all";
+      const w = i.options.getString("which");
+      const which = w === "basic" ? "basic" : w === "small" ? "small" : "all";
       await i.editReply(this.startLife(guild, member, which));
       const clock = localClock(this.config.timezone);
       await this.postDigest(guild, i.user.id, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date);

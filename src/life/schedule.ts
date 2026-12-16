@@ -92,15 +92,50 @@ export function isDue(s: LifeSystem, st: UserSystemState, today: string, startDa
   return !st.lastHandled || st.lastHandled < ps;
 }
 
-/** One-time setups and first rounds still waiting, in chart order. */
-export function setupQueue(states: Map<string, UserSystemState>): LifeSystem[] {
-  return SYSTEMS.filter((s) => startsWithSetup(s) && states.get(s.id)?.on && !states.get(s.id)?.lastHandled);
+/**
+ * One-time setups and first rounds still waiting, in chart order.
+ * With `setUp` (systems whose walkthrough is done), the run-as-you-go systems (gift ideas, reading capture...)
+ * queue up too until they're set up or used, since they never show up in a check-in otherwise.
+ */
+export function setupQueue(states: Map<string, UserSystemState>, setUp?: Set<string>): LifeSystem[] {
+  return SYSTEMS.filter((s) => {
+    const st = states.get(s.id);
+    if (!st?.on || st.lastHandled) return false;
+    if (startsWithSetup(s)) return true;
+    return Boolean(setUp) && (s.cadence === "ongoing" || s.cadence === "as-needed") && !setUp!.has(s.id);
+  });
+}
+
+/** Habits (daily and weekly) count as set up once their walkthrough is done or they've been used. */
+export function needsSetup(s: LifeSystem, st: UserSystemState | undefined, setUp: Set<string>): boolean {
+  return !startsWithSetup(s) && !st?.lastHandled && !setUp.has(s.id);
+}
+
+/** The order new systems are offered in: the basics first, then the rest in chart order. */
+export const SMALL_START = ["hydration", "minimum-workout", "home-reset"];
+
+/**
+ * One new system to suggest on the morning check-in, at most once a week, once the habits you have are sticking
+ * (60% of daily check-offs over the last 7 days). Null when nothing fits.
+ */
+export function nextSuggestion(states: Map<string, UserSystemState>, logs: LogRow[], today: string, startDay: string, lastSuggested: string | null): LifeSystem | null {
+  const off = SYSTEMS.filter((s) => !states.get(s.id)?.on);
+  if (!off.length) return null;
+  if (addDays(startDay, 7) > today) return null;
+  if (lastSuggested && addDays(lastSuggested, 7) > today) return null;
+  const daily = SYSTEMS.filter((s) => s.cadence === "daily" && states.get(s.id)?.on).map((s) => s.id);
+  if (daily.length) {
+    const from = addDays(today, -6);
+    const done = new Set(logs.filter((l) => l.result === "done" && l.day >= from && l.day <= today && daily.includes(l.system_id)).map((l) => `${l.system_id}|${l.day}`));
+    if (done.size / (daily.length * 7) < 0.6) return null;
+  }
+  return off.find((s) => s.basic) ?? off[0]!;
 }
 
 export type Slot = "morning" | "evening";
 
 /** Which systems go in a check-in. Morning: daily morning habits, anything due, and the next 2 setups. Evening: evening habits. */
-export function digestFor(slot: Slot, states: Map<string, UserSystemState>, today: string, startDay: string, setupsPerDay = 2): {
+export function digestFor(slot: Slot, states: Map<string, UserSystemState>, today: string, startDay: string, setupsPerDay = 2, setUp?: Set<string>): {
   habits: LifeSystem[];
   due: LifeSystem[];
   setup: LifeSystem[];
@@ -109,7 +144,7 @@ export function digestFor(slot: Slot, states: Map<string, UserSystemState>, toda
   const habits = SYSTEMS.filter((s) => s.cadence === "daily" && (s.slot ?? "morning") === slot && isDue(s, on(s), today, startDay));
   if (slot === "evening") return { habits, due: [], setup: [] };
   const due = SYSTEMS.filter((s) => s.cadence !== "daily" && isDue(s, on(s), today, startDay));
-  return { habits, due, setup: setupQueue(states).slice(0, setupsPerDay) };
+  return { habits, due, setup: setupQueue(states, setUp).slice(0, setupsPerDay) };
 }
 
 /** Consecutive days (daily) or weeks (weekly) done, counting back from today. Today not done yet doesn't break it. */

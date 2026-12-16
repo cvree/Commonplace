@@ -21,7 +21,7 @@ export const commandData = [
         .setName("start")
         .setDescription("Turn on your systems and get daily check-ins")
         .addStringOption((o) =>
-          o.setName("which").setDescription("All 52, or 12 basics to start").addChoices({ name: "all 52", value: "all" }, { name: "12 basics", value: "basic" }),
+          o.setName("which").setDescription("All 52, or 12 basics to start").addChoices({ name: "all 52", value: "all" }, { name: "12 basics", value: "basic" }, { name: "3 to start, add more as I go", value: "small" }),
         ),
     )
     .addSubcommand((s) =>

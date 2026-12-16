@@ -2,6 +2,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBu
 import { utcOffset } from "../time.js";
 import { parseBirthday } from "./ui.js";
 import type { LifeSystem } from "./systems.js";
+import { MORE_GUIDES } from "./guides-more.js";
 
 /**
  * Step-by-step setup walkthroughs. Tapping "Set up" on a check-in opens one of these, privately.
@@ -11,7 +12,7 @@ import type { LifeSystem } from "./systems.js";
  */
 
 /** A form Dodo can show inside a walkthrough. The bot saves what's typed. */
-export type Ask = "birthdays" | "bills" | "focus-time" | "bedtime" | "life-dinner" | "inner-circle" | "date-ideas";
+export type Ask = "birthdays" | "bills" | "focus-time" | "bedtime" | "life-dinner" | "inner-circle" | "date-ideas" | "remind-daily" | "packing-extras";
 
 export interface GuideStep {
   title: string;
@@ -34,7 +35,7 @@ const PHONES = [
   { id: "android", label: "Android", emoji: "🤖" },
 ];
 
-export const GUIDES: Record<string, Guide> = {
+const HAND_WRITTEN: Record<string, Guide> = {
   "birthday-reminders": {
     steps: [
       {
@@ -433,6 +434,8 @@ export const GUIDES: Record<string, Guide> = {
   },
 };
 
+export const GUIDES: Record<string, Guide> = { ...HAND_WRITTEN, ...MORE_GUIDES };
+
 /** Every system has a guide: hand-written, or one screen per step. */
 export function guideFor(s: LifeSystem): Guide {
   return GUIDES[s.id] ?? { steps: s.steps.map((line, i) => ({ title: i === 0 ? s.what : "Next", lines: [line] })) };
@@ -454,6 +457,8 @@ export const ASK_LABEL: Record<Ask, string> = {
   "life-dinner": "Pick the night",
   "inner-circle": "List my people",
   "date-ideas": "Add date ideas",
+  "remind-daily": "Pick a reminder time",
+  "packing-extras": "Add to my packing list",
 };
 
 /** One screen of a walkthrough: the text and its buttons. */
@@ -543,6 +548,10 @@ export function askModal(ask: Ask, customId: string): ModalBuilder {
         .addComponents(field("day", "Day of the month (1 to 28)", "1", TextInputStyle.Short, true, 2), field("time", "What time?", "7pm", TextInputStyle.Short, false, 20));
     case "inner-circle":
       return m.setTitle("Your inner circle").addComponents(field("text", "Names, one per line", "Mom\nJordan\nPriya", TextInputStyle.Paragraph));
+    case "remind-daily":
+      return m.setTitle("Daily reminder").addComponents(field("time", "What time should I ping you?", "12:30pm", TextInputStyle.Short, true, 20));
+    case "packing-extras":
+      return m.setTitle("Your packing list").addComponents(field("text", "Things you always need, one per line", "Sunglasses\nContact lens case\nNight guard", TextInputStyle.Paragraph));
     case "date-ideas":
       return m.setTitle("Date night ideas").addComponents(field("text", "Ideas, one per line", "Picnic at the park\nCook ramen from scratch\nMini golf", TextInputStyle.Paragraph));
   }
