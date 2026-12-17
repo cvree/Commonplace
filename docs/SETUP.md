@@ -30,7 +30,7 @@ Extras, whenever you want them:
    ```
    https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applications.commands&permissions=2252074960153680
    ```
-   That permission number lets the bot read, reply, react, pin its lists, and organize channels when you approve a tidy-up. **Manage Roles** is there only so it can make each person's private 🔒 category; it never edits anyone's roles. It can't ban or kick.
+   That permission number lets the bot read, reply, react, pin its lists, and organize channels when you approve a tidy-up. **Manage Roles** lets it make each person's private 🔒 category and the roles in the **Pick your routines** menu; it only ever hands out or takes back the roles it made, when someone taps the menu. It can't ban or kick.
 
    Already invited the bot with an older link? In Server Settings → Roles → the bot's role, turn on **Manage Channels** and **Manage Roles**.
 

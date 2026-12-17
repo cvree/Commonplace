@@ -29,6 +29,8 @@ Every saved message is filed into a bucket (gifts, skin, meals, faith, wins, mon
 - **Brings back** an archived channel that gets used again.
 - **Fills gaps**: an area with no channel gets one starter channel, HQ gets #today and #ask, and each person gets a private journal if they have no private channel.
 - **Renames** only when two people's channels would sit side by side with the same name (`life-goals` → `life-goals-sam` and `life-goals-alex`).
+- **Respects your own categories.** A category you made where most channels already belong to one area (say *Fitness Stuff* with #workouts and #sleep) becomes that area's home, keeping its name, instead of a new 💪 Body appearing beside it. A category built around something else (*Start Here*, *Esports Lounge*, a game, a club) is left exactly as it is. Catch-alls like *Other* or *Text Channels* are sorted as usual.
+- **Keeps your order.** Categories stay in the order you put them; new area categories slot in after the last area that was already there. Inside a category, channels that were already there keep their order and new arrivals go underneath (a new #inbox, #today or #ask goes on top). `/optimize` still puts your busiest areas on top, because that's what it's for.
 - **Removes** old categories once they're empty.
 - **Never changes who can see a channel.** Moving keeps each channel's permissions exactly as they were, and private channels go to their owner's 🔒 category.
 - **Undo**: tap **Undo** under the result, or `/garden undo`. Channels go back where they were with their old names. Removed categories come back. New channels that nobody used are removed.
@@ -180,3 +182,27 @@ Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/l
 | 50 | 🧰 Adulting Day | every 3 months, Jan, Apr, Jul, Oct 20th | One day each quarter for the boring stuff. | Shows up on its day |
 | 51 | 🔦 Emergency Kit | one-time setup | A grab-and-go kit for power cuts and emergencies. | Setup queue, 2 at a time |
 | 52 | 🛡️ Identity Protection | yearly, October 1 | Lock your identity so nobody can open accounts in your name. | Shows up on its day |
+
+
+## Daily check-ins and the routines menu
+
+The welcome channel ends with **Pick your routines**, a menu like picking roles in a game. Tap an emoji to add it: you get its role and a DM explaining what happens next. Tap it again to drop it. Handing the role out by hand in Server Settings works the same way.
+
+| Emoji | Check-in | What I ask (by DM, once a day) | Logged in |
+|---|---|---|---|
+| ⚖️ | Weight | Your weight and what time you weighed in (8 AM) | #weight (💪 Body) |
+| 😴 | Sleep | Hours slept and when you woke up (9 AM) | #sleep |
+| 💧 | Water | Cups today (8 PM) | #water |
+| 💊 | Meds & vitamins | Did you take them, and what time (10 AM) | #meds |
+| 🏃 | Workout | What you did and for how long (7 PM) | #workouts |
+| 🌤️ | Mood | 1 to 10 (9 PM) | #mood-log (💛 Heart) |
+| 📓 | One line a day | One sentence about today (9:30 PM) | your DMs only |
+
+Plus Dodo extras: 🌅 morning & evening habit check-ins, 📱 screen time, 🎮 game time, 🖨️ daily printout, 🎂 birthday reminders.
+
+- **Log before I ask and I won't message you that day.** Reply to me (`182.4 at 7:10am`), say it by name in a DM (`weight 182.4`), post it in the check-in's channel, or `/checkin log`. Each log shows the change since last time, a 7-day average and your streak.
+- The question has **Log it**, **In an hour** and **Skip today**. The welcome DM has **Change time**, **Keep it in DMs** (nothing posted in the channel) and **Stop**.
+- **Grows with you.** Once every check-in you have is logged 5 of the last 7 days, I DM you one more to add, at most once a week.
+- **➕ Make your own.** Tap ➕ and I DM you five questions (name, emoji, what to ask, what kind of answer, what time). It becomes a role in the menu that anyone here can pick. `/checkin remove` takes it out again.
+- **Channels go where you'd look.** A check-in's channel is made the first time someone turns it on: in its area's category, a category of yours whose name fits that area, or the category that already holds channels about it. An existing channel with the same name is used as is.
+- `/checkin list` shows yours, `/checkin history` charts one, `/checkin time` changes when I ask. The Sunday "Your week" DM gets a line for each. `/roles` (admins) posts the menu again or makes missing roles.

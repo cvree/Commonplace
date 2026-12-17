@@ -33,7 +33,7 @@ import { triage, planFor, type TriageInput, type TriageItem } from "./triage.js"
 import { extractUrls, platformOf, renderSummary, summarizeLink, worthSummarizing } from "./links.js";
 import { answerQuestion, jumpLink, searchQuery, splitByAudience } from "./answer.js";
 import { renderList } from "./lists.js";
-import { askModal, billChecklist, guideFor, guidePath, listLines, nextDaily, nextMonthly, parseBills, parseBirthdayLines, parseTime, renderWalkthrough, timeLabel, type Ask } from "./life/guides.js";
+import { askModal, billChecklist, guideFor, guidePath, listLines, localTime, nextDaily, nextMonthly, parseBills, parseBirthdayLines, parseTime, renderWalkthrough, timeLabel, type Ask } from "./life/guides.js";
 import { weeklyReview } from "./review.js";
 import {
   applyGarden,
@@ -70,6 +70,7 @@ import { eventLines, type GoogleCalendar } from "./calendar.js";
 import type { ConnectorBackend } from "./connector.js";
 import { GameLog, gameSummary, playingFrom, sessionLines, duration } from "./games.js";
 import { isDisallowedIntents } from "./startup.js";
+import { Routines } from "./routines.js";
 import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, welcomeButtons, welcomePosts, type ChannelIds, type CheckItem } from "./welcome.js";
 import {
   CHAPTER_TITLE,
@@ -131,7 +132,16 @@ export class Dodo implements ConnectorBackend {
     this.games = new GameLog(store.db);
     this.screen = new ScreenLog(store.db);
     this.client = this.makeClient(true);
+    this.routines = new Routines(() => this.client, store, {
+      timezone: config.timezone,
+      morningHour: config.morningHour,
+      feature: (guild, member, key, on) => this.setFeature(guild, member, key, on),
+      featureOn: (guildId, userId, key) => this.featureOn(guildId, userId, key),
+    });
   }
+
+  /** Daily check-ins by DM and the pick-your-routines role menu. */
+  readonly routines: Routines;
 
   /** Game time and setup status. */
   private games: GameLog;
@@ -178,7 +188,14 @@ export class Dodo implements ConnectorBackend {
     c.on(Events.MessageUpdate, (_, m) => this.onEdit(m).catch((e) => log("edit error", e)));
     c.on(Events.MessageDelete, (m) => this.onDelete(m).catch((e) => log("delete error", e)));
     c.on(Events.InteractionCreate, (i) => this.onInteraction(i).catch((e) => log("interaction error", e)));
-    c.on(Events.MessageReactionAdd, (r, u) => this.onReaction(r.message.id, r.emoji.name, u.id).catch((e) => log("reaction error", e)));
+    c.on(Events.MessageReactionAdd, (r, u) =>
+      this.routines
+        .onReaction(r, u, true)
+        .then((menu) => (menu ? undefined : this.onReaction(r.message.id, r.emoji.name, u.id)))
+        .catch((e) => log("reaction error", e)),
+    );
+    c.on(Events.MessageReactionRemove, (r, u) => this.routines.onReaction(r, u, false).catch((e) => log("reaction error", e)));
+    c.on(Events.GuildMemberUpdate, (before, after) => this.routines.onMemberUpdate(before, after).catch((e) => log("role sync error", e)));
     c.on(Events.ChannelCreate, (ch) => {
       if (isStorable(ch)) this.store.upsertChannel(ch.id, ch.guildId, ch.name, defaultModeFor(ch.name));
     });
@@ -201,6 +218,7 @@ export class Dodo implements ConnectorBackend {
     setInterval(() => this.maybeWeeklyReview().catch((e) => log("review error", e)), 5 * 60_000);
     setInterval(() => this.lifeTick().catch((e) => log("life systems error", e)), 60_000);
     setInterval(() => this.gameTick().catch((e) => log("game time error", e)), 60_000);
+    setInterval(() => this.routines.tick().catch((e) => log("check-in error", e)), 60_000);
     this.games.closeStale(); // sessions cut off while the bot was offline end where they were last seen
     void this.runBacklog();
     for (const guild of this.client.guilds.cache.values()) await this.syncGuild(guild);
@@ -318,6 +336,11 @@ export class Dodo implements ConnectorBackend {
     this.saveIncoming(m, false);
     // Only move the catch-up marker once history is in, so nothing posted while offline gets skipped.
     if (this.backfilled.has(m.channelId)) this.store.setLastBackfilled(m.channelId, m.id);
+    // "182.4 at 7am" in #weight is a check-in, logged without the AI.
+    if (await this.routines.onChannelMessage(m)) {
+      this.store.markFiled(m.id, 2);
+      return;
+    }
     if (mode === "save") return; // kept and searchable, never sent to the AI
 
     const mentioned = m.mentions.users.has(this.client.user!.id);
@@ -350,6 +373,8 @@ export class Dodo implements ConnectorBackend {
       const prompted = m.reference?.messageId ? this.store.getState(`stprompt:${m.reference.messageId}`) : null;
       if (prompted || this.screen.isOn(guild.id, m.author.id) || SCREEN_WORDS.test(m.content)) return this.takeScreenshot(m, guild, prompted ?? undefined);
     }
+    // An answer to a check-in question ("182.4 at 7:10am", or a reply to the question).
+    if (await this.routines.onDirectMessage(m, guild)) return;
     await this.answer(m, m.content, guild);
   }
 
@@ -814,7 +839,13 @@ export class Dodo implements ConnectorBackend {
   // ───────────────────────── slash commands + buttons ─────────────────────────
 
   private async onInteraction(i: Interaction): Promise<void> {
-    if (i.isAutocomplete()) return this.onAutocomplete(i);
+    if (i.isAutocomplete()) return i.commandName === "checkin" ? this.routines.onAutocomplete(i) : this.onAutocomplete(i);
+    if ((i.isButton() && i.customId.startsWith("ck:")) || (i.isModalSubmit() && i.customId.startsWith("ckm:"))) {
+      return (i.isButton() ? this.routines.onButton(i) : this.routines.onModal(i as ModalSubmitInteraction)).catch(async (err) => {
+        log("check-in button error", err);
+        if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
+      });
+    }
     if ((i.isButton() || i.isStringSelectMenu() || i.isModalSubmit()) && i.customId.startsWith("gd:")) {
       return this.onGuideInteraction(i).catch(async (err) => {
         log("guide error", err);
@@ -880,6 +911,9 @@ export class Dodo implements ConnectorBackend {
   private async runCommand(i: ChatInputCommandInteraction): Promise<void> {
     const guild = i.guild!;
     switch (i.commandName) {
+      case "checkin":
+      case "roles":
+        return this.routines.runCommand(i, () => this.ensureWelcome(guild, true));
       case "setup":
       case "garden": {
         if (i.commandName === "garden" && i.options.getSubcommand() === "undo") {
@@ -1262,6 +1296,67 @@ export class Dodo implements ConnectorBackend {
     const where = this.namedChannel(guild.id, "today");
     const more = which === "all" ? "" : " Once they stick, I'll suggest one more each week.";
     return `${fresh ? "🚀" : "🔁"} ${n} ${which === "small" ? "habits" : "systems"} on. Check-ins come at ${this.config.morningHour}:00 and ${this.config.eveningHour}:00${where ? ` in <#${where}>` : " by DM"}. Anything new walks you through setting it up.${more} Here's your first one.`;
+  }
+
+  /** Is a Dodo feature from the routines menu on for this person? */
+  private featureOn(guildId: string, userId: string, key: string): boolean {
+    switch (key) {
+      case "checkins": {
+        const u = this.store.lifeUser(guildId, userId);
+        return Boolean(u && u.digest !== "off" && [...this.store.lifeStates(guildId, userId).values()].some((s) => s.on));
+      }
+      case "screen":
+        return this.screen.isOn(guildId, userId);
+      case "games":
+        return this.games.isTracked(guildId, userId);
+      case "printout":
+        return Boolean(this.printAuto(guildId)[userId]);
+      case "birthdays":
+        return this.store.lifeStates(guildId, userId).get("birthday-reminders")?.on ?? false;
+      default:
+        return false;
+    }
+  }
+
+  /** Switch a Dodo feature on or off from the routines menu. Returns the DM text. */
+  private async setFeature(guild: Guild, member: GuildMember, key: string, on: boolean): Promise<string> {
+    const tz = this.config.timezone;
+    const at = (h: number) => discordTime(localTime(tz, this.today(), h, 0), "t");
+    switch (key) {
+      case "checkins": {
+        if (!on) {
+          if (this.store.lifeUser(guild.id, member.id)) this.store.setLifeDigest(guild.id, member.id, "off");
+          return "🌅 **Morning & evening check-ins are off.** Your habits and streaks are kept. Tap 🌅 in the menu to bring them back.";
+        }
+        const u = this.store.lifeUser(guild.id, member.id);
+        const hasHabits = [...this.store.lifeStates(guild.id, member.id).values()].some((s) => s.on);
+        if (!u || !hasHabits) this.startLife(guild, member, "small");
+        if (this.store.lifeUser(guild.id, member.id)?.digest !== "today" || !this.namedChannel(guild.id, "today")) this.store.setLifeDigest(guild.id, member.id, "dm");
+        return `🌅 **Check-ins are on**, starting small: 💧 water, 🏃 a tiny workout and 🧹 a home reset. I'll DM you at ${at(this.config.morningHour)} and ${at(this.config.eveningHour)}; tap what you did. Each new habit walks you through setting it up, and once they stick I'll offer one more each week. \`/life board\` shows them all.`;
+      }
+      case "screen":
+        this.screen.setTracking(guild.id, member.id, on);
+        return on
+          ? `📱 **Screen time is on.** Each evening at ${at(this.config.eveningHour)} I'll DM you for a screenshot of today's Screen Time, and read the numbers for you. Not sure where to find it? \`/screentime guide\` shows you, step by step. Only you see it.`
+          : "📱 **Screen time is off.** What you sent is kept. `/screentime forget` deletes it.";
+      case "games": {
+        this.games.setTracking(guild.id, member.id, on);
+        if (on) this.resumeGames(guild, member.id);
+        const paused = this.presenceOn ? "" : "\n⚠️ The server owner still needs to turn on **Presence Intent** in the Discord Developer Portal before I can see games.";
+        return on ? `🎮 **Game time is on.** I note when Discord shows you playing and for how long. \`/games week\` shows your hours; you get a summary on Sundays. Only you see it.${paused}` : "🎮 **Game time is off.** What's saved is kept. `/games forget` deletes it.";
+      }
+      case "printout":
+        this.setPrintAuto(guild.id, member.id, on ? "evening" : null);
+        return on ? `🖨️ **Daily printout is on.** Each evening at ${at(this.config.eveningHour)} I'll DM you a one-page PDF: your day and tomorrow on the front, news and puzzles on the back. Open it, Share → Print, double-sided.` : "🖨️ **Daily printout is off.** `/printout` still makes one any time.";
+      case "birthdays":
+        if (!this.store.lifeUser(guild.id, member.id)) this.store.setLifeUser(guild.id, member.id, member.displayName, this.today());
+        this.store.setSystemOn(guild.id, member.id, "birthday-reminders", on);
+        return on
+          ? '🎂 **Birthday reminders are on.** Tell me birthdays in plain words anywhere ("Mom\'s birthday is March 3") or with `/birthday`. I ping you a week early and on the day, with your gift ideas for them.'
+          : "🎂 **Birthday reminders are off.** The birthdays you saved are kept.";
+      default:
+        return "I don't know that one.";
+    }
   }
 
   private async onLifeButton(i: ButtonInteraction): Promise<void> {
@@ -2611,19 +2706,25 @@ export class Dodo implements ConnectorBackend {
   private async weeklyPersonal(guild: Guild): Promise<void> {
     const tz = this.config.timezone;
     const today = this.today();
-    const ids = new Set([...this.store.lifeUsers(guild.id).map((u) => u.user_id), ...this.screen.users(guild.id).map((u) => u.user_id), ...this.games.players(guild.id).map((p) => p.user_id)]);
+    const ids = new Set([
+      ...this.store.lifeUsers(guild.id).map((u) => u.user_id),
+      ...this.screen.users(guild.id).map((u) => u.user_id),
+      ...this.games.players(guild.id).map((p) => p.user_id),
+      ...this.routines.users(guild.id),
+    ]);
     for (const userId of ids) {
       const member = guild.members.cache.get(userId);
       if (!member) continue;
       const week = await this.weekTotals(guild, userId, today);
-      const any = week.some((d) => d.totals.screenMin !== null || d.totals.gameMin || d.totals.habitsDone || d.totals.saves);
+      const checkinText = this.routines.weekText(guild.id, userId, today);
+      const any = week.some((d) => d.totals.screenMin !== null || d.totals.gameMin || d.totals.habitsDone || d.totals.saves) || Boolean(checkinText);
       if (!any) continue;
       const from = addDays(today, -6);
       const goal = this.screen.user(guild.id, userId)?.goal_min ?? 0;
       const screenText = screenSummary(this.screen.days(guild.id, userId, from, today), this.screen.apps(guild.id, userId, from, today), "this week", this.screen.days(guild.id, userId, addDays(from, -7), addDays(from, -1)), goal);
       const now = Date.now();
       const gameText = this.games.isTracked(guild.id, userId) ? gameSummary(this.games.sessions(guild.id, userId, now - 7 * DAY, now), tz, "this week") : "";
-      const text = [`📆 **Your week**, ${dayLabel(from)} to ${dayLabel(today)}`, weekLines(week), screenText, gameText, "_Only you see this. `/timeline` shows any day, `/printout` makes a page to print._"]
+      const text = [`📆 **Your week**, ${dayLabel(from)} to ${dayLabel(today)}`, weekLines(week), checkinText, screenText, gameText, "_Only you see this. `/timeline` shows any day, `/printout` makes a page to print._"]
         .filter(Boolean)
         .join("\n\n");
       const bars = week.map((d) => ({ label: dayLabel(d.day).split(",")[0]!, value: d.totals.screenMin ?? 0, extra: d.totals.gameMin || undefined }));
@@ -2669,7 +2770,10 @@ export class Dodo implements ConnectorBackend {
             allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
             deny: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.AddReactions],
           },
-          { id: me.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageMessages, PermissionFlagsBits.ReadMessageHistory] },
+          {
+            id: me.id,
+            allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AddReactions, PermissionFlagsBits.EmbedLinks],
+          },
         ],
         reason: "Dodo's welcome guide",
       });
@@ -2681,6 +2785,7 @@ export class Dodo implements ConnectorBackend {
     const posts = welcomePosts({ ids: this.channelIds(guild.id), morningHour: this.config.morningHour, eveningHour: this.config.eveningHour });
     const old = saved?.channelId === ch.id ? saved.ids : [];
     const ids: string[] = [];
+    let resent = false;
     for (const [n, content] of posts.entries()) {
       const components = n === 0 ? [welcomeButtons(guild.id)] : [];
       const existing = old[n] ? await ch.messages.fetch(old[n]!).catch(() => null) : null;
@@ -2693,10 +2798,16 @@ export class Dodo implements ConnectorBackend {
         old.length = n;
         const sent = await ch.send({ content, components, allowedMentions: { parse: [] } });
         ids.push(sent.id);
+        resent = true;
       }
     }
     for (const id of old.slice(posts.length)) await ch.messages.delete(id).catch(() => {});
     this.store.setState(key, JSON.stringify({ channelId: ch.id, ids }));
+    // The pick-your-routines menu sits under the welcome posts; if those were sent again, it moves back below them.
+    const first = this.routines.pickerFirstId(guild.id);
+    const below = !first || !ids.length || BigInt(first) > BigInt(ids[ids.length - 1]!);
+    const problems = await this.routines.ensurePicker(guild, ch.id, resent || !below).catch((e) => [String((e as Error).message)]);
+    for (const p of problems) log(`routines menu in ${guild.name}: ${p}`);
     return ch.id;
   }
 

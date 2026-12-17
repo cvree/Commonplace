@@ -51,6 +51,11 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
       keys: ["checkin", "check-in", "habit", "habits", "life", "systems", "streak", "morning", "evening"],
     },
     {
+      q: "How do I pick roles and daily check-ins?",
+      a: "Scroll to **Pick your routines** at the bottom of this channel and tap an emoji, like picking roles in a game. Each one gives you a role and switches something on: ⚖️ weight, 😴 sleep, 💧 water, 💊 meds, 🏃 workout, 🌤️ mood, 📓 one line a day, plus Dodo extras like screen time and game time. I DM you once a day with the question and log your answer in its own channel. **Log before I ask and I won't message you that day.** Tap ➕ to make your own (it becomes a role anyone can pick). Tap again to drop one. `/checkin list` shows yours.",
+      keys: ["role", "roles", "pick", "weight", "sleep", "water", "meds", "vitamins", "track", "log", "checkin", "check-in", "routine", "routines", "custom"],
+    },
+    {
       q: "Can Dodo track my game time?",
       a: "Yes, if you opt in with `/games on` (or in `/guide`). Dodo notes when Discord shows you playing a game and when you stop. `/games week` shows your hours, and you get a weekly summary by DM. Only you see it. `/games off` stops it and `/games forget` deletes it.",
       keys: ["game", "games", "gaming", "play", "playing", "hours", "steam", "valorant", "presence"],
@@ -153,6 +158,7 @@ export function welcomePosts(ctx: WelcomeContext): string[] {
     "",
     "**No commands needed.** Watch for the emoji reaction: that means it's filed.",
     "Tap **Start the guide** below: I'll show you each feature and set it up with you as we go. Skip anything; everything can be changed later.",
+    "**Pick your routines** at the bottom of this channel: tap an emoji to get its role and a daily check-in by DM.",
   ].join("\n");
 
   const placeLines = [
