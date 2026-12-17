@@ -1,3 +1,4 @@
+import { KITS } from "./kits.js";
 import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
 
 // Slash commands are optional extras. Everyday use needs none of them.
@@ -11,6 +12,17 @@ export const commandData = [
     .setDescription("Tidy the server: sort channels into life areas, archive quiet ones")
     .addSubcommand((s) => s.setName("plan").setDescription("Show what I'd change (nothing changes until you approve)"))
     .addSubcommand((s) => s.setName("undo").setDescription("Put the server back the way it was before the last tidy-up"))
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder()
+    .setName("build")
+    .setDescription("Add just the channels one thing needs (games, screen time, an area…): preview first, one tap to undo")
+    .addStringOption((o) =>
+      o
+        .setName("kit")
+        .setDescription("What to build")
+        .setRequired(true)
+        .addChoices(...KITS.map((k) => ({ name: `${k.emoji} ${k.label}: ${k.blurb}`.slice(0, 100), value: k.key }))),
+    )
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
   new SlashCommandBuilder()
     .setName("optimize")

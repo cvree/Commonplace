@@ -8,6 +8,7 @@ import {
   Events,
   GatewayIntentBits,
   Partials,
+  StringSelectMenuBuilder,
   PermissionFlagsBits,
   type AutocompleteInteraction,
   type ButtonInteraction,
@@ -21,12 +22,13 @@ import {
   type PartialMessage,
   type SendableChannels,
   type StringSelectMenuInteraction,
+  type MessageActionRowComponentBuilder,
 } from "discord.js";
 import type { Config } from "./config.js";
 import type { Brain } from "./brain/brain.js";
 import { QuotaError } from "./brain/limiter.js";
 import { CHANNEL_MODES, type ChannelMode, type StoredMessage, type Store } from "./db.js";
-import { areaOfCollection, collection, collectionForChannel, defaultModeFor, emojiFor, isInboxLike } from "./collections.js";
+import { AREAS, areaOfCollection, collection, collectionForChannel, defaultModeFor, emojiFor, isInboxLike } from "./collections.js";
 import { triage, planFor, type TriageInput, type TriageItem } from "./triage.js";
 import { extractUrls, platformOf, renderSummary, summarizeLink, worthSummarizing } from "./links.js";
 import { answerQuestion, jumpLink, searchQuery, splitByAudience } from "./answer.js";
@@ -53,7 +55,9 @@ import { SYSTEMS, findSystem, playbook, system } from "./life/systems.js";
 import { SMALL_START, addDays, weekdayOf, digestFor, needsSetup, nextSuggestion, scorecard, startsWithSetup, type Slot } from "./life/schedule.js";
 import { birthdayLabel, packingList, parseBirthday, renderBoard, renderDigest, startCard, systemLine, upcomingBirthdays, type DigestRecord } from "./life/ui.js";
 import { commandData } from "./commands.js";
-import { GUIDE_CHANNEL, WINDOW_DAYS, channelIntro, channelRank, planOptimize, renderGuide, renderOptimize, sectionBlurb, type GuideSection, type OptimizePlan } from "./optimize.js";
+import { GARDEN_PARTS, OPTIMIZE_PARTS, PART_INFO, PICK_AREAS, allPick, decodePick, describePick, encodePick, filterGarden, type Pick, type PickArea, type Part } from "./pick.js";
+import { kit as kitOf, planKit, renderKit } from "./kits.js";
+import { GUIDE_CHANNEL, WINDOW_DAYS, channelIntro, channelRank, filterOptimize, optimizeIsEmpty, planOptimize, renderGuide, renderOptimize, sectionBlurb, type GuideSection, type OptimizePlan } from "./optimize.js";
 import { discordTime, localClock, nextRepeat, type Repeat } from "./time.js";
 import { describeImages, imageAttachments, imageParts } from "./media.js";
 import { barChartPng, chartPng, toSeries } from "./charts.js";
@@ -325,7 +329,7 @@ export class Dodo implements ConnectorBackend {
       if (target) return this.correct(m, target.message_id);
     }
 
-    if (hasImage(m) && SCREEN_WORDS.test(m.content)) {
+    if (hasImage(m) && (SCREEN_WORDS.test(m.content) || channelName === "screen-time")) {
       this.store.markFiled(m.id, 2);
       return this.takeScreenshot(m, m.guild);
     }
@@ -818,8 +822,9 @@ export class Dodo implements ConnectorBackend {
       });
     }
     if (i.isButton() && i.customId.startsWith("tour:")) return this.onTourButton(i);
+    if (i.isStringSelectMenu() && i.customId.startsWith("pk:")) return this.onPickMenu(i);
     if (i.isButton()) {
-      const [kind, action, arg] = i.customId.split(":");
+      const [kind, action, arg, x, y] = i.customId.split(":");
       if (kind === "rem") {
         const r = this.store.reminder(Number(arg));
         if (!r) return void i.reply({ content: "That reminder is gone.", ephemeral: true });
@@ -848,9 +853,12 @@ export class Dodo implements ConnectorBackend {
       } else if (kind === "life") {
         await this.onLifeButton(i);
       } else if (kind === "garden") {
-        await this.onGardenButton(i, action!);
+        await this.onGardenButton(i, action!, action === "keep" ? { parts: new Set(GARDEN_PARTS.filter((p) => p !== "archive")), areas: new Set(PICK_AREAS) } : decodePick(arg, x));
       } else if (kind === "opt") {
-        await this.onOptimizeButton(i, action!, arg === "everyone" ? "everyone" : "me");
+        const pick = action === "keep" ? { parts: new Set(OPTIMIZE_PARTS.filter((p) => p !== "archive")), areas: new Set(PICK_AREAS) } : decodePick(x, y);
+        await this.onOptimizeButton(i, action!, arg === "everyone" ? "everyone" : "me", pick);
+      } else if (kind === "kit") {
+        await this.onKitButton(i, action!, arg ?? "");
       } else if (kind === "st") {
         await this.onScreenButton(i);
       } else if (kind === "print") {
@@ -887,6 +895,11 @@ export class Dodo implements ConnectorBackend {
         await i.deferReply({ ephemeral: true }); // reading the server takes longer than Discord's 3 seconds
         const want = i.options.getString("for") === "everyone" ? "everyone" : "me";
         await i.editReply(await this.optimizePreview(guild, i.user.id, want));
+        return;
+      }
+      case "build": {
+        await i.deferReply({ ephemeral: true });
+        await i.editReply(await this.kitPreview(guild, i.user.id, i.options.getString("kit", true)));
         return;
       }
       case "life":
@@ -1645,21 +1658,70 @@ export class Dodo implements ConnectorBackend {
     return { channels, categories, members, guesses };
   }
 
-  private async gardenPreview(guild: Guild): Promise<{ content: string; components: ActionRowBuilder<ButtonBuilder>[] }> {
-    const { plan, members, names } = await this.makePlan(guild);
-    const content = renderGarden(plan, members, names);
-    if (planIsEmpty(plan)) return { content, components: [] };
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId("garden:apply").setLabel("Do it").setEmoji("✨").setStyle(ButtonStyle.Primary),
-      ...(plan.archives.length
-        ? [new ButtonBuilder().setCustomId("garden:keep").setLabel("Do it, but don't archive").setStyle(ButtonStyle.Secondary)]
-        : []),
+  private async gardenPreview(guild: Guild, pick: Pick = allPick()): Promise<{ content: string; components: ActionRowBuilder<MessageActionRowComponentBuilder>[] }> {
+    const { plan: whole, members, names } = await this.makePlan(guild);
+    if (planIsEmpty(whole)) return { content: renderGarden(whole, members, names), components: [] };
+    const plan = filterGarden(whole, pick, members);
+    const only = describePick(pick, GARDEN_PARTS);
+    const empty = planIsEmpty(plan);
+    const content = [
+      empty ? "🌱 **Nothing to change with what's picked.** Pick more below." : renderGarden(plan, members, names),
+      only ? `\n🎯 ${only}` : "\n🎯 Want only part of this? Pick what to change and which areas below.",
+    ].join("\n");
+    const [p, a] = encodePick(pick);
+    const buttons = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`garden:apply:${p}:${a}`).setLabel(only ? "Do just this" : "Do it").setEmoji("✨").setStyle(ButtonStyle.Primary).setDisabled(empty),
       new ButtonBuilder().setCustomId("garden:cancel").setLabel("Cancel").setStyle(ButtonStyle.Secondary),
     );
-    return { content, components: [row] };
+    return { content: content.slice(0, 1990), components: [...this.pickMenus("g", "me", pick, GARDEN_PARTS), buttons] };
   }
 
-  private async onGardenButton(i: ButtonInteraction, action: string): Promise<void> {
+  /** The two menus under a preview: which kinds of change, and which areas. */
+  private pickMenus(flow: "g" | "o", want: string, pick: Pick, offered: Part[]): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
+    const [p, a] = encodePick(pick);
+    const parts = new StringSelectMenuBuilder()
+      .setCustomId(`pk:${flow}:${want}:parts:${p}:${a}`)
+      .setPlaceholder("What to change")
+      .setMinValues(1)
+      .setMaxValues(offered.length)
+      .addOptions(offered.map((x) => ({ label: PART_INFO[x].label, value: x, emoji: PART_INFO[x].emoji, description: PART_INFO[x].description, default: pick.parts.has(x) })));
+    const areas = new StringSelectMenuBuilder()
+      .setCustomId(`pk:${flow}:${want}:areas:${p}:${a}`)
+      .setPlaceholder("Which areas")
+      .setMinValues(1)
+      .setMaxValues(PICK_AREAS.length)
+      .addOptions(
+        PICK_AREAS.map((k) => {
+          const ar = AREAS.find((x) => x.key === k);
+          return ar
+            ? { label: ar.label, value: k, emoji: ar.emoji, description: ar.blurb.slice(0, 100), default: pick.areas.has(k) }
+            : { label: "Private categories", value: k, emoji: "🔒", description: "Each person's own 🔒 category", default: pick.areas.has(k) };
+        }),
+      );
+    return [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(parts), new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(areas)];
+  }
+
+  /** Someone changed what to apply: redraw the preview with only that. */
+  private async onPickMenu(i: StringSelectMenuInteraction): Promise<void> {
+    if (!i.guild) return;
+    if (!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
+      return void i.reply({ content: "Only someone who can manage channels can do that.", ephemeral: true });
+    }
+    const [, flow, want, field, p, a] = i.customId.split(":");
+    const pick = decodePick(p, a);
+    if (field === "parts") {
+      // Parts this flow doesn't offer stay on, so switching flows never loses them.
+      const offered = flow === "o" ? OPTIMIZE_PARTS : GARDEN_PARTS;
+      pick.parts = new Set([...pick.parts].filter((x) => !offered.includes(x)).concat(i.values as Part[]));
+    } else {
+      pick.areas = new Set(i.values as PickArea[]);
+    }
+    await i.deferUpdate();
+    const view = flow === "o" ? await this.optimizePreview(i.guild, i.user.id, want === "everyone" ? "everyone" : "me", pick) : await this.gardenPreview(i.guild, pick);
+    await i.editReply(view);
+  }
+
+  private async onGardenButton(i: ButtonInteraction, action: string, pick: Pick): Promise<void> {
     if (!i.guild) return;
     if (!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
       return void i.reply({ content: "Only someone who can manage channels can do that.", ephemeral: true });
@@ -1681,7 +1743,7 @@ export class Dodo implements ConnectorBackend {
     let summary: string;
     try {
       await i.update({ content: "🔨 Organizing… this takes a minute.", components: [] });
-      summary = await this.organize(i.guild, action === "apply");
+      summary = await this.organize(i.guild, pick);
     } finally {
       this.reorganizing.delete(i.guild.id);
     }
@@ -1701,8 +1763,10 @@ export class Dodo implements ConnectorBackend {
   }
 
   /** Apply the current plan, remembering the old layout first so it can be undone. */
-  private async organize(guild: Guild, archive: boolean): Promise<string> {
-    const { plan, members } = await this.makePlan(guild);
+  private async organize(guild: Guild, pick: Pick): Promise<string> {
+    const { plan: whole, members } = await this.makePlan(guild);
+    const plan = filterGarden(whole, pick, members);
+    const archive = true; // the pick already left out archiving if it wasn't wanted
     if (planIsEmpty(plan)) return "🌿 Nothing to change. The server is already in good shape.";
     await guild.channels.fetch();
     const snap: Snapshot = takeSnapshot(guild);
@@ -1721,7 +1785,7 @@ export class Dodo implements ConnectorBackend {
       result.created.length && `added ${result.created.length}`,
       plan.renames.length && `renamed ${plan.renames.length}`,
     ].filter(Boolean);
-    const lines = [`✨ Organized by life area: ${parts.join(", ") || "small tidy-ups"}. Who can see what didn't change.`];
+    const lines = [`✨ ${describePick(pick, GARDEN_PARTS) ? "Did just what you picked" : "Organized by life area"}: ${parts.join(", ") || "small tidy-ups"}. Who can see what didn't change.`];
     lines.push(...this.errorLines(result.errors));
     return lines.join("\n").slice(0, 1990);
   }
@@ -1737,7 +1801,7 @@ export class Dodo implements ConnectorBackend {
   /** Remember where everything went, so filing prefers the right channel. */
   private recordLayout(guild: Guild, plan: GardenPlan, archive: boolean, result: ApplyResult): void {
     const archived = new Map(plan.archives.map((a) => [a.channelId, a.section]));
-    const areaFor = (section: string, coll: string | null) => (section.startsWith("private:") ? areaOfCollection(coll) : section);
+    const areaFor = (section: string, coll: string | null) => (section.startsWith("private:") ? areaOfCollection(coll) : section.startsWith("extra:") ? null : section);
     for (const p of plan.placements) {
       const section = archived.has(p.channelId) ? (archive ? "archive" : archived.get(p.channelId)!) : p.section;
       this.store.setChannelPlace(p.channelId, areaFor(section, p.collection), p.ownerId);
@@ -1790,19 +1854,30 @@ export class Dodo implements ConnectorBackend {
     return { plan, members, names: new Map(channels.map((c) => [c.id, c.name])) };
   }
 
-  private async optimizePreview(guild: Guild, userId: string, want: "me" | "everyone"): Promise<{ content: string; components: ActionRowBuilder<ButtonBuilder>[] }> {
-    const { plan, members, names } = await this.makeOptimizePlan(guild, userId, want);
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(`opt:apply:${want}`).setLabel("Redesign it").setEmoji("🚀").setStyle(ButtonStyle.Primary),
-      ...(plan.garden.archives.length
-        ? [new ButtonBuilder().setCustomId(`opt:keep:${want}`).setLabel("Redesign, but don't archive").setStyle(ButtonStyle.Secondary)]
-        : []),
+  private async optimizePreview(
+    guild: Guild,
+    userId: string,
+    want: "me" | "everyone",
+    pick: Pick = allPick(),
+  ): Promise<{ content: string; components: ActionRowBuilder<MessageActionRowComponentBuilder>[] }> {
+    const { plan: whole, members, names } = await this.makeOptimizePlan(guild, userId, want);
+    const plan = filterOptimize(whole, pick, members);
+    const only = describePick(pick, OPTIMIZE_PARTS);
+    const [p, a] = encodePick(pick);
+    const row = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`opt:apply:${want}:${p}:${a}`)
+        .setLabel(only ? "Do just this" : "Redesign it")
+        .setEmoji("🚀")
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(optimizeIsEmpty(plan)),
       new ButtonBuilder().setCustomId("opt:cancel").setLabel("Cancel").setStyle(ButtonStyle.Secondary),
     );
-    return { content: renderOptimize(plan, members, names), components: [row] };
+    const extra = only ? `🎯 ${only}` : "🎯 Want only part of this? Pick what to change and which areas below.";
+    return { content: renderOptimize(plan, members, names, extra), components: [...this.pickMenus("o", want, pick, OPTIMIZE_PARTS), row] };
   }
 
-  private async onOptimizeButton(i: ButtonInteraction, action: string, want: "me" | "everyone"): Promise<void> {
+  private async onOptimizeButton(i: ButtonInteraction, action: string, want: "me" | "everyone", pick: Pick): Promise<void> {
     if (!i.guild) return;
     if (!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
       return void i.reply({ content: "Only someone who can manage channels can do that.", ephemeral: true });
@@ -1814,7 +1889,7 @@ export class Dodo implements ConnectorBackend {
     let summary: string;
     try {
       await i.update({ content: "🔨 Redesigning the server… this takes a minute or two.", components: [] });
-      summary = await this.optimize(i.guild, i.user.id, want, action === "apply");
+      summary = await this.optimize(i.guild, i.user.id, want, pick);
     } finally {
       this.reorganizing.delete(i.guild.id);
     }
@@ -1827,8 +1902,10 @@ export class Dodo implements ConnectorBackend {
   }
 
   /** Carry out the redesign: the gardener's moves, then topics, intros for new channels, and the server guide. */
-  private async optimize(guild: Guild, userId: string, want: "me" | "everyone", archive: boolean): Promise<string> {
-    const { plan, members } = await this.makeOptimizePlan(guild, userId, want);
+  private async optimize(guild: Guild, userId: string, want: "me" | "everyone", pick: Pick): Promise<string> {
+    const { plan: whole, members } = await this.makeOptimizePlan(guild, userId, want);
+    const plan = filterOptimize(whole, pick, members);
+    const archive = true; // the pick already left out archiving if it wasn't wanted
     await guild.channels.fetch();
     const snap: Snapshot = takeSnapshot(guild);
     const snapId = this.store.saveSnapshot(guild.id, JSON.stringify(snap));
@@ -1862,7 +1939,7 @@ export class Dodo implements ConnectorBackend {
           result.errors.push(`intro in #${c.name}: ${(err as Error).message}`);
         }
       }
-      await this.refreshGuide(guild, snap).catch((err) => result.errors.push(`server guide: ${(err as Error).message}`));
+      if (plan.guide) await this.refreshGuide(guild, snap).catch((err) => result.errors.push(`server guide: ${(err as Error).message}`));
     } finally {
       this.store.updateSnapshot(snapId, JSON.stringify(snap));
     }
@@ -1882,6 +1959,87 @@ export class Dodo implements ConnectorBackend {
       ...this.errorLines(result.errors),
     ].filter(Boolean);
     return lines.join("\n").slice(0, 1990);
+  }
+
+  // ───────────────────────── feature kits (/build) ─────────────────────────
+
+  private async makeKitPlan(guild: Guild, userId: string, key: string) {
+    const k = kitOf(key);
+    if (!k) return null;
+    await guild.channels.fetch();
+    const modes = new Map(this.store.channels(guild.id).map((c) => [c.id, c.mode]));
+    const { channels, categories, members } = await readServer(guild, modes);
+    // The person building their own journal counts even if they're the only one here.
+    const all = members.some((m) => m.id === userId) ? members : [...members, { id: userId, name: guild.members.cache.get(userId)?.displayName ?? "me" }];
+    return { plan: planKit(k, channels, categories.map((c) => c.name), all, userId), members: all };
+  }
+
+  private async kitPreview(guild: Guild, userId: string, key: string): Promise<{ content: string; components: ActionRowBuilder<ButtonBuilder>[] }> {
+    const made = await this.makeKitPlan(guild, userId, key);
+    if (!made) return { content: "I don't know that one. Pick from the list in `/build`.", components: [] };
+    const { plan, members } = made;
+    if (!plan.garden.creates.length) return { content: renderKit(plan, members), components: [] };
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`kit:apply:${key}`).setLabel("Build it").setEmoji("🧱").setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId("kit:cancel").setLabel("Cancel").setStyle(ButtonStyle.Secondary),
+    );
+    return { content: renderKit(plan, members), components: [row] };
+  }
+
+  private async onKitButton(i: ButtonInteraction, action: string, key: string): Promise<void> {
+    if (!i.guild) return;
+    if (!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
+      return void i.reply({ content: "Only someone who can manage channels can do that.", ephemeral: true });
+    }
+    if (action === "cancel") return void i.update({ content: "No changes made.", components: [] });
+    if (action !== "apply") return;
+    if (this.reorganizing.has(i.guild.id)) return void i.reply({ content: "I'm already changing this server. Give me a minute.", ephemeral: true });
+    this.reorganizing.add(i.guild.id);
+    let summary: string;
+    try {
+      await i.update({ content: "🧱 Building…", components: [] });
+      summary = await this.buildKit(i.guild, i.user.id, key);
+    } finally {
+      this.reorganizing.delete(i.guild.id);
+    }
+    await i.editReply({ content: summary.split("\n")[0]! });
+    const undo = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId("garden:undo").setLabel("Undo").setEmoji("↩️").setStyle(ButtonStyle.Secondary),
+    );
+    const here = i.channel?.isSendable() ? i.channel : null;
+    await here?.send({ content: summary, components: [undo], allowedMentions: { parse: [] } });
+  }
+
+  /** Make one kit's channels (and category), with intros, remembering the old layout so it can be undone. */
+  private async buildKit(guild: Guild, userId: string, key: string): Promise<string> {
+    const made = await this.makeKitPlan(guild, userId, key);
+    if (!made || !made.plan.garden.creates.length) return "✅ Nothing to build. You already have all of it.";
+    const { plan, members } = made;
+    const snap: Snapshot = takeSnapshot(guild);
+    const snapId = this.store.saveSnapshot(guild.id, JSON.stringify(snap));
+    let result: ApplyResult;
+    try {
+      result = await applyGarden(guild, plan.garden, members, { archive: false }, snap);
+      this.recordLayout(guild, plan.garden, false, result);
+      for (const c of result.created) {
+        const ch = guild.channels.cache.get(c.id);
+        if (!ch?.isSendable()) continue;
+        if (c.name === GUIDE_CHANNEL) continue;
+        const topic = plan.garden.creates.find((x) => x.name === c.name)?.topic ?? "";
+        try {
+          const msg = await ch.send({ content: channelIntro(c.name, c.collection, topic), allowedMentions: { parse: [] } });
+          snap.posts!.push({ channelId: ch.id, messageId: msg.id });
+          await msg.pin("Dodo kit").catch(() => undefined);
+        } catch (err) {
+          result.errors.push(`intro in #${c.name}: ${(err as Error).message}`);
+        }
+      }
+      if (this.guideChannel(guild)) await this.refreshGuide(guild, snap).catch((err) => result.errors.push(`server guide: ${(err as Error).message}`));
+    } finally {
+      this.store.updateSnapshot(snapId, JSON.stringify(snap));
+    }
+    const links = result.created.map((c) => `<#${c.id}>`).join(", ");
+    return [`${plan.kit.emoji} Built **${plan.kit.label}**: ${links || "nothing new"}. Nothing else changed.`, ...this.errorLines(result.errors)].join("\n").slice(0, 1990);
   }
 
   private guideChannel(guild: Guild) {
