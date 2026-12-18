@@ -58,8 +58,11 @@ export interface Member {
   name: string;
 }
 
-/** A section is a life area, a person's private category, or the archive. */
-export type Section = AreaKey | `private:${string}` | "archive";
+/** A section is a life area, a person's private category, an extra category a feature kit made (like 🎮 Games), or the archive. */
+export type Section = AreaKey | `private:${string}` | `extra:${string}` | "archive";
+
+/** Categories that aren't life areas but that feature kits build. The gardener leaves their channels where they are. */
+export const EXTRA_CATEGORIES: Record<string, string> = { games: "🎮 Games" };
 
 export interface Placement {
   channelId: string;
@@ -81,6 +84,8 @@ export interface GardenPlan {
   removeCategories: { id: string; name: string }[];
   /** Section order, top to bottom. */
   order: Section[];
+  /** false: leave category and channel order as they are. */
+  reorder?: boolean;
 }
 
 export interface GardenOptions {
@@ -95,6 +100,7 @@ const letters = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 export function sectionCategoryName(section: Section, members: Member[]): string {
   if (section === "archive") return ARCHIVE;
+  if (section.startsWith("extra:")) return EXTRA_CATEGORIES[section.slice(6)] ?? section.slice(6);
   if (section.startsWith("private:")) {
     const m = members.find((x) => x.id === section.slice(8));
     return `🔒 ${m?.name ?? "Private"}`;
@@ -106,6 +112,7 @@ export function sectionCategoryName(section: Section, members: Member[]): string
 export function sectionOfCategory(name: string, members: Member[]): Section | null {
   const n = letters(name);
   if (n === letters(ARCHIVE)) return "archive";
+  for (const [k, v] of Object.entries(EXTRA_CATEGORIES)) if (letters(v) === n) return `extra:${k}`;
   for (const a of AREAS) if (letters(a.category) === n) return a.key;
   for (const m of members) if (n === letters(`🔒 ${m.name}`)) return `private:${m.id}`;
   return null;
@@ -137,7 +144,8 @@ export function planGarden(channels: GChannel[], categories: GCategory[], member
   const catSection = new Map(categories.map((c) => [c.id, sectionOfCategory(c.name, members)]));
 
   const plan: GardenPlan = { placements: [], moves: [], renames: [], creates: [], archives: [], unsure: [], removeCategories: [], order: [] };
-  const movable = channels.filter((c) => (c.kind === "text" || c.kind === "forum") && !c.pinned);
+  const inExtra = (c: GChannel) => !!c.parentId && (catSection.get(c.parentId) ?? "").startsWith("extra:");
+  const movable = channels.filter((c) => (c.kind === "text" || c.kind === "forum") && !c.pinned && !inExtra(c));
 
   // 1. Place every channel.
   for (const ch of movable) {
@@ -213,6 +221,25 @@ export function planGarden(channels: GChannel[], categories: GCategory[], member
         p.name = to;
       }
     }
+    // Still the same name (nobody's channel)? The first keeps it; the others get their old category's name, or a number.
+    const seen = new Set<string>();
+    const taken = new Set([...channels.map((c) => c.name), ...plan.placements.map((p) => p.name)]);
+    for (const p of here.sort((a, b) => (byId.get(a.channelId)?.position ?? 0) - (byId.get(b.channelId)?.position ?? 0))) {
+      if (!seen.has(p.name)) {
+        seen.add(p.name);
+        continue;
+      }
+      const ch = byId.get(p.channelId)!;
+      const cat = ch.parentId ? letters(catName.get(ch.parentId) ?? "") : "";
+      let to = cat && !p.name.split("-").includes(cat) ? `${p.name}-${cat}`.slice(0, 100) : "";
+      for (let n = 2; !to || taken.has(to); n++) to = `${p.name}-${n}`;
+      const prior = plan.renames.find((x) => x.channelId === p.channelId);
+      if (prior) prior.to = to;
+      else plan.renames.push({ channelId: p.channelId, from: p.name, to });
+      taken.add(to);
+      p.name = to;
+      seen.add(to);
+    }
   }
 
   // 4. Every life area gets at least one channel, and HQ gets the bot's own channels.
@@ -231,6 +258,7 @@ export function planGarden(channels: GChannel[], categories: GCategory[], member
     const section: Section = `private:${m.id}`;
     if (has(section)) continue;
     const slug = firstName(m.name) || "me";
+    if (named(`${slug}-journal`)) continue; // they have one already, just not private to them alone
     plan.creates.push({ name: `${slug}-journal`, section, collection: "journal", mode: "save", topic: `Only ${m.name} and the bot can see this. Saved, never sent to the AI.` });
   }
 
@@ -385,6 +413,9 @@ export async function readServer(guild: Guild, modes: Map<string, ChannelMode>):
       for (const t of closed?.threads.values() ?? []) seen(snowflakeTime(t.lastMessageId) ?? t.archiveTimestamp ?? snowflakeTime(t.id));
     }
     const viewers = members.filter((m) => ch.permissionsFor(m)?.has(PermissionFlagsBits.ViewChannel));
+    // Admins see every channel, so a channel closed to everyone that one other person can see is still theirs.
+    const closed = ch.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel) === false;
+    const regular = viewers.filter((m) => !m.permissions.has(PermissionFlagsBits.Administrator));
     channels.push({
       id: ch.id,
       name: ch.name,
@@ -394,7 +425,7 @@ export async function readServer(guild: Guild, modes: Map<string, ChannelMode>):
       createdAt: ch.createdTimestamp,
       lastActivity: last,
       mode: modes.get(ch.id) ?? null,
-      privateTo: viewers.length === 1 && members.length > 1 ? viewers[0]!.id : null,
+      privateTo: members.length < 2 ? null : viewers.length === 1 ? viewers[0]!.id : closed && regular.length === 1 ? regular[0]!.id : null,
       pinned: ch.id === guild.rulesChannelId || ch.id === guild.publicUpdatesChannelId,
     });
   }
@@ -556,6 +587,7 @@ export async function applyGarden(
   }
 
   // Put the areas in order, and channels within each area in a sensible order.
+  if (plan.reorder === false) return result;
   await step("order categories", async () => {
     const order = plan.order.filter((s) => s !== "archive" || opts.archive);
     const ids = await Promise.all(order.map((s) => ensureCategory(s)));

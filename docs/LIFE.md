@@ -36,6 +36,29 @@ Every saved message is filed into a bucket (gifts, skin, meals, faith, wins, mon
 
 The bot needs **Manage Channels** and **Manage Roles** (to make the private categories). See [SETUP.md](SETUP.md), step 1.
 
+## Doing only part of it
+
+Under every `/setup` and `/optimize` preview there are two menus:
+
+- **What to change**: sort channels into areas, archive quiet channels, add missing channels, rename, remove empty categories, reorder, and (for `/optimize`) fill topics and the server guide.
+- **Which areas**: any of the life areas, plus everyone's 🔒 private categories.
+
+The preview redraws as you pick, and the button becomes **Do just this**. Nothing outside your picks changes. Undo works the same.
+
+## Building one thing: `/build`
+
+`/build` adds just the channels one thing needs, and nothing else in the server changes:
+
+- **HQ basics**: #inbox, #today, #ask, #reminders
+- **Games**: a 🎮 Games category with #game-time, #looking-for-group, #clips and #game-notes. Tidy-ups leave this category alone.
+- **Screen time**: #screen-time in Body. Any screenshot posted there is read as your daily screen time.
+- **Birthdays and gifts**: #birthdays and #gift-ideas in People
+- **Private journal**: your own 🔒 category with a journal that's never sent to the AI
+- **Server guide**: #server-guide with the pinned map
+- **Any life area** (Goals, Body, Heart, Mind, People, Work, Money, Home): that area's full set of channels
+
+Channels you already have are skipped. Each new channel gets a topic and a short pinned intro. **Undo** (or `/garden undo`) removes them again if nobody used them.
+
 ## The optimizer
 
 `/optimize` redesigns the server around the channels you actually use. It does everything the gardener does, plus:

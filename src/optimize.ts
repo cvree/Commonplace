@@ -1,4 +1,5 @@
 import { AREAS, area as areaOf, collection as collectionOf, isInboxLike, type AreaKey } from "./collections.js";
+import { filterGarden, sectionPicked, type Pick } from "./pick.js";
 import { ARCHIVE, planGarden, renderGarden, planIsEmpty, sectionCategoryName, type GardenOptions, type GardenPlan, type GCategory, type GChannel, type Member, type Section } from "./garden.js";
 
 /**
@@ -122,7 +123,9 @@ export interface OptimizePlan {
   ranking: AreaUse[];
   /** New channels added because their area is busy. */
   grown: { name: string; section: Section }[];
-  topics: { channelId: string; name: string; topic: string }[];
+  topics: { channelId: string; name: string; topic: string; section: Section }[];
+  /** Write or refresh the pinned map in #server-guide. */
+  guide: boolean;
   /** Messages counted per channel, for ordering channels inside a category. */
   counts: Map<string, number>;
   basis: "you" | "everyone";
@@ -222,10 +225,33 @@ export function planOptimize(input: OptimizeInput): OptimizePlan {
     if (!ch || (input.topics.get(p.channelId) ?? "").trim()) continue;
     const name = garden.renames.find((r) => r.channelId === p.channelId)?.to ?? p.name;
     const topic = HQ_TOPICS[name] ?? (p.collection ? TOPICS[p.collection] : undefined) ?? (isInboxLike(name) ? "Chat and drop anything. I'll file what's worth keeping." : undefined);
-    if (topic) topics.push({ channelId: p.channelId, name, topic });
+    if (topic) topics.push({ channelId: p.channelId, name, topic, section: p.section });
   }
 
-  return { garden, ranking, grown, topics, counts, basis: input.basis, windowDays: WINDOW_DAYS };
+  return { garden, ranking, grown, topics, guide: true, counts, basis: input.basis, windowDays: WINDOW_DAYS };
+}
+
+/** Only the picked parts and areas. */
+export function filterOptimize(plan: OptimizePlan, pick: Pick, members: Member[]): OptimizePlan {
+  const guide = pick.parts.has("guide");
+  const garden = filterGarden(plan.garden, pick, members);
+  // The guide channel comes with the guide, whatever else is picked.
+  const guideCreate = plan.garden.creates.find((c) => c.name === GUIDE_CHANNEL);
+  garden.creates = garden.creates.filter((c) => c.name !== GUIDE_CHANNEL);
+  if (guide && guideCreate) garden.creates.push(guideCreate);
+  const made = new Set(garden.creates.map((c) => c.name));
+  return {
+    ...plan,
+    garden,
+    grown: plan.grown.filter((g) => made.has(g.name)),
+    topics: pick.parts.has("topics") ? plan.topics.filter((t) => sectionPicked(t.section, pick)) : [],
+    guide,
+  };
+}
+
+/** Nothing to do at all? */
+export function optimizeIsEmpty(plan: OptimizePlan): boolean {
+  return planIsEmpty(plan.garden) && !plan.topics.length && !plan.guide;
 }
 
 /** Order inside a category: the guide, then HQ's own channels, then busiest first. */
@@ -244,7 +270,7 @@ function pct(n: number): string {
 }
 
 /** The preview people approve. Fits in one Discord message. */
-export function renderOptimize(plan: OptimizePlan, members: Member[], channelNames: Map<string, string>): string {
+export function renderOptimize(plan: OptimizePlan, members: Member[], channelNames: Map<string, string>, extra?: string | null): string {
   const lines = ["🚀 **Here's how I'd redesign the server around what you use.**"];
   const who = plan.basis === "you" ? "your messages" : "everyone's messages";
   if (plan.ranking.length) {
@@ -257,11 +283,14 @@ export function renderOptimize(plan: OptimizePlan, members: Member[], channelNam
   if (!planIsEmpty(plan.garden)) {
     const body = renderGarden(plan.garden, members, channelNames).split("\n").slice(3);
     lines.push(...body.filter((l) => !l.startsWith("↪ moves")));
+  } else if (optimizeIsEmpty(plan)) {
+    lines.push("Nothing to change with what's picked. Pick more below.");
   }
   if (plan.grown.length) lines.push(`**New, because these areas are busy**: ${plan.grown.map((g) => `#${g.name}`).join(", ")}`);
   if (plan.topics.length) lines.push(`**Topics added** to ${plan.topics.length} channel${plan.topics.length === 1 ? "" : "s"} that had none`);
-  lines.push(`**#${GUIDE_CHANNEL}**: a pinned map of every section, kept up to date`);
-  lines.push("", "↪ moves · ♻️ back from the archive · ➕ new · 🔐 private and never sent to the AI · busiest areas go on top");
+  if (plan.guide) lines.push(`**#${GUIDE_CHANNEL}**: a pinned map of every section, kept up to date`);
+  if (extra) lines.push("", extra);
+  lines.push("", `↪ moves · ♻️ back from the archive · ➕ new · 🔐 private and never sent to the AI${plan.garden.reorder === false ? "" : " · busiest areas go on top"}`);
   const text = lines.join("\n").replace(/\n{3,}/g, "\n\n");
   return text.length <= 1990 ? text : `${text.slice(0, 1970)}\n…`;
 }
