@@ -27,6 +27,7 @@ export const FEATURES: Feature[] = [
   { key: "birthdays", emoji: "🎂", label: "Birthday reminders", blurb: "Add people with a tap, I remind you the day before and on the day" },
   { key: "quizit", emoji: "🧩", label: "Quizit", blurb: "A word's definition each day, you type the word" },
   { key: "quote", emoji: "💬", label: "Quote of the day", blurb: "One of your saved quotes, and how to use it today" },
+  { key: "forms", emoji: "📝", label: "Relationship forms", blurb: "A friendly DM with your form link: weekly check-in Saturdays, intimacy form on the 1st" },
   { key: "fitbit", emoji: "⌚", label: "Fitbit sync", blurb: "Steps, sleep and weight from your watch, logged for you", needs: "fitbit" },
 ];
 

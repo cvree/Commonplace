@@ -31,10 +31,10 @@ test("the birthday card has Add a person, and Remove only once there's someone",
 
 test("every menu feature has a setup card that ends with Turn off", () => {
   for (const f of FEATURES) {
-    if (f.key === "birthdays") continue;
+    if (f.key === "birthdays" || f.key === "forms") continue;
     const card = featureCard(f.key, "g", info);
     assert.ok(card, `${f.key} has a card`);
-    const last = card!.components.at(-1)!.toJSON().components.at(-1)!;
+    const last = card!.components[0]!.toJSON().components.at(-1)!;
     assert.equal("custom_id" in last ? last.custom_id : "", `su:off:g:${f.key}`);
     assert.ok(card!.components[0]!.toJSON().components.length <= 5);
   }
@@ -130,4 +130,45 @@ test("Fitbit: steps, sleep and weight read from Google Health answers into check
   assert.equal(checkinText("sleep", d), "6.8, woke 6:45am");
   assert.equal(fitLine(d), "8,430 steps · 6.8 h sleep · 182.4 lb");
   assert.equal(checkinText("weight", { ...d, weightLb: null }), null);
+});
+
+import { FORMS, defaultSub, formLinks, formsCard, inviteCard, isDue, reminderCard, whenLabel } from "../src/forms.js";
+
+test("form reminders: weekly check-in Saturdays 10am, intimacy form on the 1st", () => {
+  const weekly = FORMS.find((f) => f.id === "weekly")!;
+  const monthly = FORMS.find((f) => f.id === "intimacy")!;
+  assert.equal(whenLabel(weekly, defaultSub(weekly)), "Saturdays at 10am");
+  assert.equal(whenLabel(monthly, defaultSub(monthly)), "the 1st of each month at 10am");
+  // 2026-12-19 is a Saturday.
+  assert.ok(isDue(weekly, defaultSub(weekly), { date: "2026-12-19", weekday: 6, hour: 10 }));
+  assert.ok(!isDue(weekly, defaultSub(weekly), { date: "2026-12-19", weekday: 6, hour: 9 }));
+  assert.ok(!isDue(weekly, { ...defaultSub(weekly), on: false }, { date: "2026-12-19", weekday: 6, hour: 10 }));
+  assert.ok(isDue(monthly, defaultSub(monthly), { date: "2027-01-01", weekday: 5, hour: 10 }));
+  assert.ok(isDue(monthly, { on: true, hour: 10, day: 28 }, { date: "2027-02-28", weekday: 0, hour: 10 }));
+  assert.ok(isDue(monthly, { on: true, hour: 10, day: 30 }, { date: "2027-02-28", weekday: 0, hour: 10 }), "a 30th falls back to the month's last day");
+});
+
+test("form links are found in posts, and the cards are friendly with one-tap buttons", () => {
+  assert.deepEqual(formLinks("here https://forms.gle/rjcznVyFohbL5GRM9 thanks"), ["https://forms.gle/rjcznVyFohbL5GRM9"]);
+  assert.deepEqual(formLinks("<https://docs.google.com/forms/d/e/1FAIp/viewform?usp=sharing>"), ["https://docs.google.com/forms/d/e/1FAIp/viewform?usp=sharing"]);
+  const r = reminderCard("g", FORMS[0]!, "https://forms.gle/x", 0);
+  const btns = r.components[0]!.toJSON().components as { url?: string; custom_id?: string }[];
+  assert.equal(btns[0]!.url, "https://forms.gle/x");
+  assert.deepEqual(btns.slice(1).map((b) => b.custom_id), ["su:fm:done:g:weekly", "su:fm:later:g:weekly", "su:fm:skip:g:weekly"]);
+  const card = formsCard("g", { weekly: defaultSub(FORMS[0]!) }, { weekly: "https://forms.gle/x" }, true);
+  const text = JSON.stringify(card.embeds[0]!.toJSON());
+  assert.match(text, /Saturdays at 10am/);
+  assert.match(text, /couldn't find its link/, "the intimacy form has no link yet");
+  assert.ok(JSON.stringify(card.components.map((c) => c.toJSON())).includes("su:fm:invite:g"));
+  assert.ok(!JSON.stringify(formsCard("g", {}, {}, false).components.map((c) => c.toJSON())).includes("invite"), "only admins can invite");
+  const inv = JSON.stringify(inviteCard("g", "cv", "Dodo HQ").embeds[0]!.toJSON());
+  assert.match(inv, /won't ask again/);
+});
+
+test("printout card asks where it goes: DMs, its channel, or both", () => {
+  const card = featureCard("printout", "g", { ...info, printWhere: "both", printChannel: "#daily-printout" })!;
+  assert.equal(card.components.length, 2);
+  const ids = card.components[1]!.toJSON().components.map((c) => ("custom_id" in c ? c.custom_id : ""));
+  assert.deepEqual(ids, ["su:pr:where:g:dm", "su:pr:where:g:channel", "su:pr:where:g:both"]);
+  assert.match(JSON.stringify(card.embeds[0]!.toJSON()), /Where should it go/);
 });

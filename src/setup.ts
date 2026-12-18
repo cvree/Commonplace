@@ -137,6 +137,9 @@ export interface FeatureInfo {
   fitbitUrl?: string;
   fitbitConnected?: boolean;
   fitbitLast?: string;
+  /** For printout: where it goes. */
+  printWhere?: "dm" | "channel" | "both";
+  printChannel?: string;
 }
 
 interface CardSpec {
@@ -145,6 +148,8 @@ interface CardSpec {
   what: string;
   steps: string[];
   buttons: ButtonBuilder[];
+  /** A second row, for a setting picked with one tap. */
+  extra?: ButtonBuilder[];
 }
 
 /** Numbered steps read faster than a paragraph. */
@@ -182,11 +187,19 @@ function spec(key: string, g: string, f: FeatureInfo): CardSpec | null {
       };
     case "printout": {
       const morning = f.printWhen === "morning";
+      const where = f.printWhere ?? "dm";
+      const chan = f.printChannel ?? "#daily-printout";
+      const pick = (w: "dm" | "channel" | "both", label: string, emoji: string) => btn(`su:pr:where:${g}:${w}`, `${where === w ? "✓ " : ""}${label}`, emoji, where === w ? ButtonStyle.Success : ButtonStyle.Secondary);
       return {
+        extra: [pick("dm", "My DMs", "📬"), pick("channel", chan, "📺"), pick("both", "Both", "✨")],
         color: 0x95a5a6,
         title: "🖨️ Daily printout",
         what: `A one-page PDF of your day, by DM every ${morning ? `morning at ${f.morning}` : `evening at ${f.evening}`}: your day on the front, news and puzzles on the back.`,
-        steps: ["Tap **Send a sample** to see one right now.", "Open it on your phone → Share → Print, double-sided.", `Rather read it with coffee? Tap **${morning ? "Evenings instead" : "Mornings instead"}**.`],
+        steps: [
+          `**Where should it go?** Tap below: your DMs, a private ${chan} channel just for you, or both. Now: **${where === "dm" ? "DMs" : where === "channel" ? chan : "both"}**.`,
+          "Tap **Send a sample** to see one right now. Open it → Share → Print, double-sided.",
+          `Rather read it with coffee? Tap **${morning ? "Evenings instead" : "Mornings instead"}**.`,
+        ],
         buttons: [
           btn(`su:pr:now:${g}`, "Send a sample", "📄", ButtonStyle.Primary),
           btn(`su:pr:${morning ? "evening" : "morning"}:${g}`, morning ? "Evenings instead" : "Mornings instead", morning ? "🌙" : "☀️"),
@@ -252,7 +265,9 @@ export function featureCard(key: string, guildId: string, f: FeatureInfo): Card 
     .setDescription(`${s.what}\n\u200b`)
     .addFields({ name: "Get set up", value: numbered(s.steps).slice(0, 1024) })
     .setFooter(FOOT);
-  return { embeds: [embed], components: [row(...s.buttons, btn(`su:off:${guildId}:${key}`, "Turn off", null))] };
+  const rows = [row(...s.buttons, btn(`su:off:${guildId}:${key}`, "Turn off", null))];
+  if (s.extra?.length) rows.push(row(...s.extra));
+  return { embeds: [embed], components: rows };
 }
 
 /** A small, calm card for when something is switched off. */
