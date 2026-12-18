@@ -8,10 +8,12 @@ import {
   ChannelType,
   ModalBuilder,
   PermissionFlagsBits,
+  StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle,
   type AutocompleteInteraction,
   type ButtonInteraction,
+  type StringSelectMenuInteraction,
   type CategoryChannel,
   type ChatInputCommandInteraction,
   type Client,
@@ -33,7 +35,12 @@ import {
   draftFromForm,
   findClock,
   hhmm,
-  logStreak,
+  TIME_AGO,
+  agoLabel,
+  daysLoggedThisWeek,
+  quickLabel,
+  quickValues,
+  recentAnswers,
   minutesOf,
   nextTrackerSuggestion,
   parseAnswer,
@@ -50,6 +57,7 @@ import {
   type CustomDraft,
   type Tracker,
 } from "./checkins.js";
+import type { CheckinWeek } from "./recap.js";
 import { area as areaOf, collection as collectionOf, collectionForChannel } from "./collections.js";
 import type { Store } from "./db.js";
 import { sectionCategoryName, sectionOfCategory, ARCHIVE } from "./garden.js";
@@ -456,24 +464,133 @@ export class Routines {
   private async ask(guild: Guild, userId: string, tr: Tracker, day: string): Promise<void> {
     const member = guild.members.cache.get(userId) ?? (await guild.members.fetch(userId).catch(() => null));
     if (!member) return;
-    const sent = await member.send(this.askView(guild.id, tr)).catch(() => null);
+    const sent = await member.send(this.askView(guild.id, userId, tr)).catch(() => null);
     const base = `${guild.id}:${userId}:${tr.id}:${day}`;
     // Marked as asked even if DMs are closed, so it doesn't retry every minute.
     this.store.setState(`ck-ask:${base}`, sent ? `${sent.channelId}:${sent.id}` : "closed");
     if (sent) this.store.setState(`ck-msg:${sent.id}`, JSON.stringify({ g: guild.id, u: userId, t: tr.id, day } satisfies AskRef));
   }
 
-  private askView(guildId: string, tr: Tracker) {
+  /** Their newest log for a check-in, for centring the one-tap numbers and keeping their unit (kg stays kg). */
+  private lastLog(guildId: string, userId: string, tr: Tracker): CheckinLog | null {
+    const logs = this.checkins.logs(guildId, userId, tr.id, addDays(this.today(), -365)).filter((l) => tr.kind !== "number" || l.value !== null);
+    return logs[logs.length - 1] ?? null;
+  }
+
+  /**
+   * The question with one-tap answers: numbers around your last one, 1-10, Yes / Not today, or your recent
+   * written answers again. "Type it" opens the form for anything else.
+   */
+  askView(guildId: string, userId: string, tr: Tracker, lead = `${tr.emoji} **${tr.name} check-in** · ${tr.question}`) {
+    const rows = this.quickRows(guildId, userId, tr);
+    const tappable = rows.length > 0;
+    const hint =
+      tr.kind === "text"
+        ? tappable
+          ? "Tap one you've done before, or reply in your own words."
+          : `Reply in your own words (like \`${example(tr)}\`).`
+        : tappable
+          ? `Tap your answer${tr.askTime ? ", then when" : ""}. Or reply like \`${example(tr)}\`.`
+          : `Reply like \`${example(tr)}\`, or tap **Type it**. After your first one, it's one tap.`;
+    const controls = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`ck:type:${guildId}:${tr.id}`).setLabel(tr.kind === "text" ? "Write it" : "Type it").setEmoji("✍️").setStyle(tappable ? ButtonStyle.Secondary : ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`ck:snooze:${guildId}:${tr.id}`).setLabel("In an hour").setEmoji("😴").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`ck:skip:${guildId}:${tr.id}`).setLabel("Skip today").setEmoji("⏭️").setStyle(ButtonStyle.Secondary),
+    );
+    return { content: `${lead}\n${hint}`, components: [...rows, controls] };
+  }
+
+  private quickRows(guildId: string, userId: string, tr: Tracker): ActionRowBuilder<ButtonBuilder>[] {
+    const btn = (id: string, label: string, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id.slice(0, 100)).setLabel(label.slice(0, 80)).setStyle(style);
+    if (tr.kind === "yesno") {
+      return [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          btn(`ck:v:${guildId}:${tr.id}:1`, tr.askTime ? "Yes" : "Yes, done", ButtonStyle.Success).setEmoji("✅"),
+          btn(`ck:v:${guildId}:${tr.id}:0`, "Not today").setEmoji("❌"),
+        ),
+      ];
+    }
+    if (tr.kind === "text") {
+      const recent = recentAnswers(this.checkins.logs(guildId, userId, tr.id, addDays(this.today(), -60)));
+      // A private diary line isn't repeated back as a button.
+      if (!recent.length || tr.id === "journal") return [];
+      return [new ActionRowBuilder<ButtonBuilder>().addComponents(recent.map((r) => btn(`ck:rep:${guildId}:${tr.id}:${r.id}`, r.text).setEmoji("↩️")))];
+    }
+    const last = this.lastLog(guildId, userId, tr);
+    const values = quickValues(tr, last);
+    if (!values.length) return [];
+    const unit = last?.unit || tr.unit;
+    const buttons = values.map((v) => btn(`ck:v:${guildId}:${tr.id}:${v}`, quickLabel(v, unit), last?.value === v ? ButtonStyle.Primary : ButtonStyle.Secondary));
+    const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+    for (let k = 0; k < buttons.length; k += 5) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(k, k + 5)));
+    return rows;
+  }
+
+  /** Step two for check-ins that ask when: Just now / 30 min ago / 1 hour ago / 2 hours ago / Other time. */
+  private timeView(guildId: string, tr: Tracker, value: string, unit: string) {
+    const shown = tr.kind === "yesno" ? "✅ yes" : quickLabel(Number(value), unit) + (unit === "lb" || unit === "kg" ? ` ${unit}` : "");
+    const what = tr.timeLabel ? `When ${tr.id === "weight" ? "did you weigh in" : tr.id === "sleep" ? "did you wake up" : tr.id === "meds" ? "did you take them" : `(${tr.timeLabel})`}?` : "What time?";
     return {
-      content: `${tr.emoji} **${tr.name} check-in** · ${tr.question}\nReply like \`${example(tr)}\`, or tap **Log it**.`,
+      content: `${tr.emoji} **${tr.name}** · **${shown}**. ${what}`,
       components: [
         new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder().setCustomId(`ck:log:${guildId}:${tr.id}`).setLabel("Log it").setEmoji("✍️").setStyle(ButtonStyle.Primary),
-          new ButtonBuilder().setCustomId(`ck:snooze:${guildId}:${tr.id}`).setLabel("In an hour").setEmoji("😴").setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`ck:skip:${guildId}:${tr.id}`).setLabel("Skip today").setEmoji("⏭️").setStyle(ButtonStyle.Secondary),
+          ...TIME_AGO.map((m) => new ButtonBuilder().setCustomId(`ck:at:${guildId}:${tr.id}:${value}:${m}`).setLabel(agoLabel(m)).setStyle(m === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary)),
+          new ButtonBuilder().setCustomId(`ck:atx:${guildId}:${tr.id}:${value}`).setLabel("Other time").setEmoji("⏰").setStyle(ButtonStyle.Secondary),
         ),
       ],
     };
+  }
+
+  /** Change-time menu: half-hour slots around the current time, so moving it is one tap. */
+  private timeMenu(guildId: string, tr: Tracker, current: string) {
+    const base = minutesOf(current);
+    const options = [];
+    for (let k = -6; k <= 6; k++) {
+      const m = (((base + k * 30) % 1440) + 1440) % 1440;
+      const at = hhmm({ hour: Math.floor(m / 60), minute: m % 60 });
+      options.push({ label: `${prettyTime(at)}${k === 0 ? " (now)" : ""}`, value: at, default: k === 0 });
+    }
+    return {
+      content: `⏰ When should I ask about ${tr.emoji} **${tr.name}**? Pick a time, or tap **Type a time** for another.`,
+      components: [
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(`ck:tsel:${guildId}:${tr.id}`).setPlaceholder("Pick a time").addOptions(options)),
+        new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`ck:ttype:${guildId}:${tr.id}`).setLabel("Type a time").setEmoji("✍️").setStyle(ButtonStyle.Secondary)),
+      ],
+    };
+  }
+
+  /** The change-time menu was used. */
+  async onSelect(i: StringSelectMenuInteraction): Promise<void> {
+    const [, action, guildId, arg] = i.customId.split(":") as [string, string, string, string];
+    const tr = this.checkins.tracker(guildId, arg);
+    if (action !== "tsel" || !tr) return void i.reply({ content: "That menu has expired.", ephemeral: true });
+    const at = i.values[0]!;
+    if (!this.checkins.user(guildId, i.user.id, tr.id)) this.checkins.setOn(guildId, i.user.id, tr, true, this.today());
+    this.checkins.setAskAt(guildId, i.user.id, tr.id, at);
+    return void i.update({ content: `⏰ ${tr.emoji} **${tr.name}**: I'll ask at **${prettyTime(at)}** from now on.`, components: [] });
+  }
+
+  /** Log a one-tap answer. On the question itself, the question turns into the logged line; anywhere else, the tapped message does. */
+  private async logTap(i: ButtonInteraction | ModalSubmitInteraction, guild: Guild, tr: Tracker, ans: Extract<Answer, { ok: true }>): Promise<void> {
+    const onAsk = i.message ? Boolean(this.state<AskRef>(`ck-msg:${i.message.id}`)) : false;
+    if (onAsk && (i.isButton() || (i.isModalSubmit() && i.isFromMessage()))) {
+      await i.deferUpdate();
+      await this.record(guild, i.user.id, tr, ans, "button");
+      return;
+    }
+    const { entry, line } = await this.record(guild, i.user.id, tr, ans, "button");
+    const view = { content: `✅ Logged · ${line}${this.whereNote(guild, i.user.id, tr)}`, components: [this.undoRow(guild.id, entry.id)] };
+    if (i.isButton() || (i.isModalSubmit() && i.isFromMessage())) return void (await i.update(view));
+    await i.reply({ ...view, ephemeral: i.inGuild() });
+  }
+
+  /** A one-tap answer, before any time: the value and the unit they use. */
+  private tapAnswer(guildId: string, userId: string, tr: Tracker, raw: string, clock: { hour: number; minute: number } | null): Extract<Answer, { ok: true }> | null {
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return null;
+    if (tr.kind === "yesno") return { ok: true, value: value ? 1 : 0, text: null, unit: "", clock: value ? clock : null };
+    const unit = tr.kind === "scale" ? "/10" : this.lastLog(guildId, userId, tr)?.unit || tr.unit;
+    return { ok: true, value, text: null, unit, clock };
   }
 
   /** Once a week at most: "your check-ins are sticking, add one more?" */
@@ -516,9 +633,8 @@ export class Routines {
     const entry = this.checkins.log({ guild_id: guild.id, user_id: userId, tracker_id: tr.id, day, value: ans.value, text: ans.text, unit: ans.unit, taken_at: ans.clock || tr.askTime ? at : null, logged_at: now, source });
     const history = this.checkins.logs(guild.id, userId, tr.id, addDays(day, -30));
     const trend = trendLine(tr, history, entry);
-    const streak = logStreak(new Set(history.map((l) => l.day)), this.today());
     const time = entry.taken_at && tr.askTime ? ` · ${tr.timeLabel || "at"} ${discordTime(entry.taken_at, "t")}` : "";
-    const line = `${tr.emoji} **${valueText(tr, entry)}**${time}${trend ? `\n${trend}` : ""}${streak >= 3 ? ` · 🔥 ${streak} days` : ""}`;
+    const line = `${tr.emoji} **${valueText(tr, entry)}**${time}${trend ? `\n${trend}` : ""}`;
 
     // Today's ask stops waiting: it turns into the logged line.
     const askRaw = this.store.getState(`ck-ask:${guild.id}:${userId}:${tr.id}:${day}`);
@@ -532,7 +648,7 @@ export class Routines {
 
     if (fromChannelMessage) {
       await fromChannelMessage.react("✅").catch(() => {});
-      if (trend || streak >= 3) await fromChannelMessage.reply({ content: `${trend}${streak >= 3 ? `${trend ? " · " : ""}🔥 ${streak} days` : ""}`, allowedMentions: { repliedUser: false } }).catch(() => {});
+      if (trend) await fromChannelMessage.reply({ content: trend, allowedMentions: { repliedUser: false } }).catch(() => {});
     } else if (!this.isPrivate(guild.id, userId, tr)) {
       const ch = await this.logChannel(guild, tr).catch(() => null);
       const member = guild.members.cache.get(userId);
@@ -703,7 +819,7 @@ export class Routines {
   // ───────────────────────── buttons and forms ─────────────────────────
 
   async onButton(i: ButtonInteraction): Promise<void> {
-    const [, action, guildId, arg] = i.customId.split(":") as [string, string, string, string | undefined];
+    const [, action, guildId, arg, x, y] = i.customId.split(":") as [string, string, string, string | undefined, string | undefined, string | undefined];
     const guild = this.client.guilds.cache.get(guildId);
     if (!guild) return void i.reply({ content: "I can't find that server anymore.", ephemeral: true });
     const member = await guild.members.fetch(i.user.id).catch(() => null);
@@ -713,9 +829,48 @@ export class Routines {
     const base = (t: Tracker) => `${guild.id}:${i.user.id}:${t.id}:${today}`;
 
     switch (action) {
-      case "log":
+      case "log": {
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        // From an older question message: the form, as before. From settings: the one-tap picker when there is one.
+        if (this.state<AskRef>(`ck-msg:${i.message.id}`) || !this.quickRows(guild.id, i.user.id, tr).length) return void i.showModal(this.logModal(guild.id, tr));
+        return void i.reply({ ...this.askView(guild.id, i.user.id, tr, `${tr.emoji} **Log ${tr.name}** · ${tr.question}`), ephemeral: i.inGuild() });
+      }
+      case "type":
         if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
         return void i.showModal(this.logModal(guild.id, tr));
+      case "v": {
+        if (!tr || x === undefined) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        const ans = this.tapAnswer(guild.id, i.user.id, tr, x, null);
+        if (!ans) return void i.reply({ content: "That button has expired. Reply with your answer instead.", ephemeral: true });
+        if (tr.askTime && ans.value !== 0) return void i.update(this.timeView(guild.id, tr, x, ans.unit));
+        return this.logTap(i, guild, tr, ans);
+      }
+      case "at": {
+        if (!tr || x === undefined) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        const mins = Number(y) || 0;
+        const c = mins ? localClock(this.hooks.timezone, new Date(Date.now() - mins * 60_000)) : null;
+        const ans = this.tapAnswer(guild.id, i.user.id, tr, x, c ? { hour: c.hour, minute: c.minute } : null);
+        if (!ans) return void i.reply({ content: "That button has expired. Reply with your answer instead.", ephemeral: true });
+        return this.logTap(i, guild, tr, ans);
+      }
+      case "atx":
+        if (!tr || x === undefined) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        return void i.showModal(
+          new ModalBuilder()
+            .setCustomId(`ckm:at:${guild.id}:${tr.id}:${x}`.slice(0, 100))
+            .setTitle(`${tr.name}: what time?`.slice(0, 45))
+            .addComponents(
+              new ActionRowBuilder<TextInputBuilder>().addComponents(
+                new TextInputBuilder().setCustomId("time").setLabel(`What time${tr.timeLabel ? ` (${tr.timeLabel})` : ""}?`.slice(0, 45)).setPlaceholder("7:10am").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20),
+              ),
+            ),
+        );
+      case "rep": {
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        const prev = this.checkins.logs(guild.id, i.user.id, tr.id, addDays(today, -120)).find((l) => l.id === Number(x));
+        if (!prev?.text) return void i.reply({ content: "I can't find that one anymore. Reply in your own words.", ephemeral: true });
+        return this.logTap(i, guild, tr, { ok: true, value: null, text: prev.text, unit: "", clock: null });
+      }
       case "snooze": {
         if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
         const when = Date.now() + 3_600_000;
@@ -726,7 +881,12 @@ export class Routines {
         if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
         this.store.setState(`ck-skip:${base(tr)}`, "1");
         return void i.update({ content: `⏭️ **${tr.name}**: skipped today. See you tomorrow.`, components: [] });
-      case "time":
+      case "time": {
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        const current = this.checkins.user(guild.id, i.user.id, tr.id)?.ask_at ?? tr.at;
+        return void i.reply({ ...this.timeMenu(guild.id, tr, current), ephemeral: i.inGuild() });
+      }
+      case "ttype":
         if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
         return void i.showModal(
           new ModalBuilder()
@@ -820,7 +980,7 @@ export class Routines {
   }
 
   async onModal(i: ModalSubmitInteraction): Promise<void> {
-    const [, action, guildId, arg] = i.customId.split(":") as [string, string, string, string | undefined];
+    const [, action, guildId, arg, value] = i.customId.split(":") as [string, string, string, string | undefined, string | undefined];
     const guild = this.client.guilds.cache.get(guildId);
     if (!guild) return void i.reply({ content: "I can't find that server anymore.", ephemeral: true });
     const member = await guild.members.fetch(i.user.id).catch(() => null);
@@ -851,6 +1011,15 @@ export class Routines {
       await i.deferReply({ ephemeral: i.inGuild() });
       const { entry, line } = await this.record(guild, i.user.id, tr, ans, "button");
       return void i.editReply({ content: `✅ Logged · ${line}${this.whereNote(guild, i.user.id, tr)}`, components: [this.undoRow(guild.id, entry.id)] });
+    }
+    if (action === "at") {
+      const tr = this.checkins.tracker(guild.id, arg ?? "");
+      const raw = field("time");
+      const c = parseTime(raw) ?? findClock(raw)?.clock ?? null;
+      if (!tr || !c) return void i.reply({ content: "I couldn't read that time. Try `7:10am` or `19:30`.", ephemeral: true });
+      const ans = this.tapAnswer(guild.id, i.user.id, tr, value ?? "", { hour: c.hour, minute: c.minute });
+      if (!ans) return void i.reply({ content: "That form has expired. Reply with your answer instead.", ephemeral: true });
+      return this.logTap(i, guild, tr, ans);
     }
     if (action === "time") {
       const tr = this.checkins.tracker(guild.id, arg ?? "");
@@ -970,9 +1139,9 @@ export class Routines {
       const u = mine.get(tr.id)!;
       const logs = this.checkins.logs(guildId, userId, tr.id, addDays(today, -60));
       const last = logs[logs.length - 1];
-      const streak = logStreak(new Set(logs.map((l) => l.day)), today);
+      const week = daysLoggedThisWeek(new Set(logs.map((l) => l.day)), today);
       lines.push(
-        `${tr.emoji} **${tr.name}** · asks at ${prettyTime(u.ask_at)}${u.private ? " · 🔒 DMs only" : ""}${last ? ` · last: ${valueText(tr, last)} (${last.day === today ? "today" : last.day})` : ""}${streak >= 2 ? ` · 🔥 ${streak}` : ""}`,
+        `${tr.emoji} **${tr.name}** · asks at ${prettyTime(u.ask_at)}${u.private ? " · 🔒 DMs only" : ""}${last ? ` · last: ${valueText(tr, last)} (${last.day === today ? "today" : last.day})` : ""}${week ? ` · ${week}/7 this week` : ""}`,
       );
     }
     const off = this.checkins.trackers(guildId).filter((tr) => !mine.get(tr.id)?.enabled);
@@ -985,7 +1154,7 @@ export class Routines {
     const logs = this.checkins.logs(guildId, userId, tr.id, addDays(today, -(days - 1)));
     if (!logs.length) return { content: `${tr.emoji} No ${tr.name} logs in the last ${days} days.`, files: [] as AttachmentBuilder[] };
     const daily = perDay(logs);
-    const lines = [`${tr.emoji} **${tr.name}**, last ${days} days · ${daily.length} day${daily.length === 1 ? "" : "s"} logged · 🔥 ${logStreak(new Set(logs.map((l) => l.day)), today)} in a row`];
+    const lines = [`${tr.emoji} **${tr.name}**, last ${days} days · ${daily.length} day${daily.length === 1 ? "" : "s"} logged`];
     const files: AttachmentBuilder[] = [];
     if (tr.kind === "number" || tr.kind === "scale") {
       const vals = daily.filter((l) => l.value !== null).map((l) => l.value!);
@@ -1000,28 +1169,26 @@ export class Routines {
     return { content: lines.join("\n").slice(0, 1990), files };
   }
 
-  /** Lines for the Sunday "Your week" DM. Empty when they have no check-ins. */
-  weekText(guildId: string, userId: string, today: string): string {
+  /** Each switched-on check-in's last two weeks, for the weekly recap. Check-ins kept in DMs only come along when `withPrivate`. */
+  recapWeeks(guildId: string, userId: string, today: string, withPrivate: boolean): { weeks: CheckinWeek[]; hidden: number } {
     const from = addDays(today, -6);
-    const lines: string[] = [];
+    const prevFrom = addDays(from, -7);
+    const weeks: CheckinWeek[] = [];
+    let hidden = 0;
     for (const u of this.checkins.mine(guildId, userId).filter((x) => x.enabled)) {
       const tr = this.checkins.tracker(guildId, u.tracker_id);
       if (!tr) continue;
-      const daily = perDay(this.checkins.logs(guildId, userId, tr.id, from));
-      let extra = "";
-      if ((tr.kind === "number" || tr.kind === "scale") && daily.length) {
-        const vals = daily.filter((l) => l.value !== null).map((l) => l.value!);
-        const first = vals[0]!;
-        const last = vals[vals.length - 1]!;
-        const unit = daily[daily.length - 1]!.unit || tr.unit;
-        extra = ` · ${sparkline(vals)} ${vals.length >= 2 ? `${last - first < 0 ? "▼" : last - first > 0 ? "▲" : "="}${Math.abs(Math.round((last - first) * 10) / 10)}${unit && unit !== "/10" ? ` ${unit}` : ""} this week` : ""}`;
+      if (u.private && !withPrivate) {
+        hidden++;
+        continue;
       }
-      lines.push(`${tr.emoji} ${tr.name}: ${daily.length}/7 days${extra}`);
+      const logs = this.checkins.logs(guildId, userId, tr.id, prevFrom);
+      weeks.push({ tr, week: logs.filter((l) => l.day >= from && l.day <= today), before: logs.filter((l) => l.day < from) });
     }
-    return lines.length ? `**Check-ins**\n${lines.join("\n")}` : "";
+    return { weeks, hidden };
   }
 
-  /** Has anyone in this server got check-ins on? (For the Sunday DM's list of people.) */
+  /** Has anyone in this server got check-ins on? (For the Sunday recap's list of people.) */
   users(guildId: string): string[] {
     return [...new Set(this.checkins.active(guildId).map((u) => u.user_id))];
   }

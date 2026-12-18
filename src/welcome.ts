@@ -47,17 +47,22 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
     },
     {
       q: "What are check-ins and life systems?",
-      a: `52 small routines across 7 life areas. Turn them on with \`/guide\` or \`/life start\`; a morning and evening check-in arrives in ${ch(ids, "today")} (or by DM) with tap-to-check buttons. \`/life board\` shows your streaks.`,
-      keys: ["checkin", "check-in", "habit", "habits", "life", "systems", "streak", "morning", "evening"],
+      a: `52 small routines across 7 life areas. Turn them on with \`/guide\` or \`/life start\`; a morning and evening check-in arrives in ${ch(ids, "today")} (or by DM) with tap-to-check buttons. \`/life board\` shows them all, with this week's check-offs.`,
+      keys: ["checkin", "check-in", "habit", "habits", "life", "systems", "morning", "evening"],
     },
     {
       q: "How do I pick roles and daily check-ins?",
-      a: "Scroll to **Pick your routines** at the bottom of this channel and tap an emoji, like picking roles in a game. Each one gives you a role and switches something on: ⚖️ weight, 😴 sleep, 💧 water, 💊 meds, 🏃 workout, 🌤️ mood, 📓 one line a day, plus Dodo extras like screen time and game time. I DM you once a day with the question and log your answer in its own channel. **Log before I ask and I won't message you that day.** Tap ➕ to make your own (it becomes a role anyone can pick). Tap again to drop one. `/checkin list` shows yours.",
+      a: "Scroll to **Pick your routines** at the bottom of this channel and tap an emoji, like picking roles in a game. Each one gives you a role and switches something on: ⚖️ weight, 😴 sleep, 💧 water, 💊 meds, 🏃 workout, 🌤️ mood, 📓 one line a day, plus Dodo extras like screen time and game time. I DM you once a day with the question, with one-tap answers (your number, 1-10, yes/no, when), and log it in its own channel. **Log before I ask and I won't message you that day.** Tap ➕ to make your own (it becomes a role anyone can pick). Tap again to drop one. `/checkin list` shows yours.",
       keys: ["role", "roles", "pick", "weight", "sleep", "water", "meds", "vitamins", "track", "log", "checkin", "check-in", "routine", "routines", "custom"],
     },
     {
+      q: "What's the weekly recap?",
+      a: "Every Sunday Dodo posts your week in #weekly-recap: your weight line and other trends (with last week to compare), habits, screen time and game time, then **what went well** and **what slipped**. No streaks. `/recap now` posts it any day. A new #weekly-recap is only visible to the people it's for.",
+      keys: ["recap", "weekly", "week", "sunday", "trend", "trends", "summary", "slipped", "progress"],
+    },
+    {
       q: "Can Dodo track my game time?",
-      a: "Yes, if you opt in with `/games on` (or in `/guide`). Dodo notes when Discord shows you playing a game and when you stop. `/games week` shows your hours, and you get a weekly summary by DM. Only you see it. `/games off` stops it and `/games forget` deletes it.",
+      a: "Yes, if you opt in with `/games on` (or in `/guide`). Dodo notes when Discord shows you playing a game and when you stop. `/games week` shows your hours, and they're in your Sunday recap in #weekly-recap (only when you're the only one who can see that channel, unless you say `/recap share on`). `/games off` stops it and `/games forget` deletes it.",
       keys: ["game", "games", "gaming", "play", "playing", "hours", "steam", "valorant", "presence"],
     },
     {
@@ -77,7 +82,7 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
     },
     {
       q: "Who can see my stuff?",
-      a: "Answers never show anyone something from a channel they can't open. Each person's 🔒 journal is private. Game time, screen time and your timeline are only ever shown to you.",
+      a: "Answers never show anyone something from a channel they can't open. Each person's 🔒 journal is private. Game time, screen time and your timeline are only ever shown to you: your Sunday recap includes them only when #weekly-recap is yours alone, or you turn on `/recap share`.",
       keys: ["privacy", "private", "see", "partner", "secret", "visible", "who"],
     },
     {
@@ -166,6 +171,7 @@ export function welcomePosts(ctx: WelcomeContext): string[] {
     ["ask", "Ask about anything you've saved. You can also DM Dodo or @mention it."],
     ["today", `Your check-ins at ${ctx.morningHour}:00 and ${ctx.eveningHour}:00, with tap-to-check habits.`],
     ["weekly-review", "Every Sunday: what you logged, charts, birthdays and what's coming up."],
+    ["weekly-recap", "Every Sunday: your own week in numbers. Weight and other trends, habits, what went well and what slipped."],
     ["reminders", "Where reminders ping you."],
   ]
     .filter(([name]) => ids.has(name!) || name === "inbox" || name === "ask")

@@ -225,15 +225,84 @@ export function trendLine(tr: Tracker, history: CheckinLog[], latest: CheckinLog
   return parts.join(" · ");
 }
 
-/** Days in a row with a log, counting back from today (today not logged yet doesn't break it). */
-export function logStreak(days: Set<string>, today: string): number {
-  let d = days.has(today) ? today : addDays(today, -1);
+/** Days with a log in the last 7 (today included). */
+export function daysLoggedThisWeek(days: Set<string>, today: string): number {
   let n = 0;
-  while (days.has(d) && n < 3650) {
-    n++;
-    d = addDays(d, -1);
-  }
+  for (let k = 0; k < 7; k++) if (days.has(addDays(today, -k))) n++;
   return n;
+}
+
+// ───────────────────────── one-tap answers ─────────────────────────
+
+/** Where the buttons start for a built-in before there's a first log. Weight has none: everyone's is different. */
+const QUICK_CENTER: Record<string, number> = { sleep: 7.5, water: 8 };
+const NICE_STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
+
+/** How far apart the one-tap buttons are for a number check-in. */
+export function quickStep(unit: string, center: number): number {
+  if (unit === "lb") return 0.2;
+  if (unit === "kg") return 0.1;
+  if (unit === "h") return 0.5;
+  if (unit === "cups" || unit === "/10") return 1;
+  const raw = Math.abs(center) * 0.04;
+  return NICE_STEPS.find((x) => x >= raw) ?? 5000;
+}
+
+function roundTo(n: number, step: number): number {
+  const decimals = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+  return Number(n.toFixed(decimals));
+}
+
+/**
+ * The one-tap answers for a check-in: 1-10 for a scale, and nine numbers around your last one
+ * (182.4 → 181.6 … 183.2) for a number. Empty when there's nothing sensible to offer, so it asks you to type it once.
+ */
+export function quickValues(tr: Tracker, last: { value: number | null; unit: string } | null): number[] {
+  if (tr.kind === "scale") return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  if (tr.kind !== "number") return [];
+  const center = last?.value ?? (tr.builtin ? QUICK_CENTER[tr.id] : undefined);
+  if (center === undefined || center === null || !Number.isFinite(center)) return [];
+  const step = quickStep(last?.unit || tr.unit, center);
+  const out: number[] = [];
+  for (let k = -4; k <= 4; k++) {
+    const v = roundTo(center + k * step, step);
+    if (v >= 0 && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+/** "What time?" one-tap choices, in minutes ago. */
+export const TIME_AGO = [0, 30, 60, 120] as const;
+
+export function agoLabel(mins: number): string {
+  if (mins === 0) return "Just now";
+  if (mins < 60) return `${mins} min ago`;
+  const h = mins / 60;
+  return `${h} hour${h === 1 ? "" : "s"} ago`;
+}
+
+/** Your last few different written answers ("ran 2 miles, 25 min"), newest first, so the same workout is one tap. */
+export function recentAnswers(logs: Pick<CheckinLog, "id" | "text" | "logged_at">[], max = 4): { id: number; text: string }[] {
+  const seen = new Set<string>();
+  const out: { id: number; text: string }[] = [];
+  for (const l of [...logs].sort((a, b) => b.logged_at - a.logged_at)) {
+    const text = l.text?.trim();
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id: l.id, text });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Button text for a number: "182.4", "7.5h", "8 cups". */
+export function quickLabel(v: number, unit: string): string {
+  const n = Number.isInteger(v) ? String(v) : String(v);
+  if (!unit || unit === "/10" || unit === "lb" || unit === "kg") return n;
+  if (unit === "h") return `${n}h`;
+  return `${n} ${unit}`;
 }
 
 /**

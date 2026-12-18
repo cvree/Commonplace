@@ -5,6 +5,7 @@ import { Collection, type Client, type Guild, type Message } from "discord.js";
 import { Store } from "../src/db.js";
 import { Routines } from "../src/routines.js";
 import { localClock } from "../src/time.js";
+import { addDays } from "../src/life/schedule.js";
 import {
   BUILTIN_TRACKERS,
   CheckinStore,
@@ -12,7 +13,11 @@ import {
   findClock,
   firstEmoji,
   guessArea,
-  logStreak,
+  daysLoggedThisWeek,
+  quickValues,
+  quickStep,
+  recentAnswers,
+  agoLabel,
   nextTrackerSuggestion,
   parseAnswer,
   parseKind,
@@ -93,14 +98,13 @@ const mkLog = (day: string, value: number, over: Partial<CheckinLog> = {}): Chec
   id: 0, guild_id: "g", user_id: "u", tracker_id: "weight", day, value, text: null, unit: "lb", taken_at: null, logged_at: Date.parse(`${day}T15:00:00Z`), source: "dm", ...over,
 });
 
-test("trend, streak and sparkline", () => {
+test("trend, days this week and sparkline", () => {
   const history = [mkLog("2026-12-13", 184), mkLog("2026-12-14", 183.6), mkLog("2026-12-15", 183.2), mkLog("2026-12-16", 183)];
   const latest = mkLog("2026-12-17", 182.4);
   const line = trendLine(tr("weight"), [...history, latest], latest);
   assert.match(line, /▼0\.6 lb since last time/);
   assert.match(line, /7-day avg 183\.2/);
-  assert.equal(logStreak(new Set(["2026-12-15", "2026-12-16", "2026-12-17"]), "2026-12-17"), 3);
-  assert.equal(logStreak(new Set(["2026-12-15", "2026-12-16"]), "2026-12-17"), 2, "today not logged yet doesn't break it");
+  assert.equal(daysLoggedThisWeek(new Set(["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-01"]), "2026-12-17"), 3);
   assert.equal(sparkline([1, 2, 3]).length, 3);
   assert.equal(valueText(tr("meds"), { value: 1, text: null, unit: "" }), "✅ yes");
 });
@@ -246,7 +250,7 @@ function snowflake(at = Date.now()): string {
 }
 
 function pretendDiscord() {
-  const dms: { id: string; content: string; edits: string[] }[] = [];
+  const dms: { id: string; content: string; edits: string[]; components: { toJSON(): unknown }[] }[] = [];
   const dmChannel = {
     isTextBased: () => true,
     messages: { fetch: async (id: string) => ({ edit: async (p: { content: string }) => void dms.find((d) => d.id === id)?.edits.push(p.content) }) },
@@ -258,9 +262,9 @@ function pretendDiscord() {
     user: { bot: false },
     roles: { cache: new Collection<string, unknown>(), add: async () => {}, remove: async () => {} },
     permissions: { has: () => false },
-    send: async (p: { content: string }) => {
+    send: async (p: { content: string; components?: { toJSON(): unknown }[] }) => {
       const id = snowflake(Date.now() + n++);
-      dms.push({ id, content: p.content, edits: [] });
+      dms.push({ id, content: p.content, edits: [], components: p.components ?? [] });
       return { id, channelId: "dm1" };
     },
   };
@@ -327,4 +331,102 @@ test("a normal DM isn't mistaken for a check-in", async () => {
   routines.checkins.setOn("g1", "u1", tr("weight"), true, today);
   assert.equal(await routines.onDirectMessage(dm("weight loss tips?").m, guild), false);
   assert.equal(await routines.onDirectMessage(dm("what did I save about pasta").m, guild), false);
+});
+
+test("one-tap answers: numbers around your last one, 1-10, sensible defaults", () => {
+  assert.deepEqual(quickValues(tr("weight"), { value: 182.4, unit: "lb" }), [181.6, 181.8, 182, 182.2, 182.4, 182.6, 182.8, 183, 183.2]);
+  assert.deepEqual(quickValues(tr("weight"), { value: 82.5, unit: "kg" }).slice(0, 2), [82.1, 82.2], "kg steps by 0.1");
+  assert.deepEqual(quickValues(tr("weight"), null), [], "no first weigh-in yet: type it once");
+  assert.deepEqual(quickValues(tr("sleep"), null), [5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5]);
+  assert.deepEqual(quickValues(tr("water"), { value: 2, unit: "cups" }), [0, 1, 2, 3, 4, 5, 6], "never below zero");
+  assert.deepEqual(quickValues(tr("mood"), null), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(quickValues(tr("meds"), null), []);
+  assert.equal(quickStep("steps", 8000), 500);
+  assert.equal(quickStep("pages", 30), 2);
+  assert.equal(agoLabel(0), "Just now");
+  assert.equal(agoLabel(120), "2 hours ago");
+});
+
+test("recent written answers come back newest first, once each", () => {
+  const logs = [
+    { id: 1, text: "ran 2 miles", logged_at: 1 },
+    { id: 2, text: "Gym, legs", logged_at: 2 },
+    { id: 3, text: "ran 2 miles", logged_at: 3 },
+    { id: 4, text: null, logged_at: 4 },
+  ];
+  assert.deepEqual(recentAnswers(logs), [{ id: 3, text: "ran 2 miles" }, { id: 2, text: "Gym, legs" }]);
+});
+
+type J = { custom_id?: string; label?: string; components?: J[]; options?: unknown[] };
+const buttonsOf = (rows: { toJSON(): unknown }[]) => rows.flatMap((r) => (r.toJSON() as J).components ?? []);
+
+test("every check-in's question fits Discord: 5 rows, 5 per row, 80-char labels, 100-char ids", () => {
+  const { routines } = pretendDiscord();
+  const today = localClock("UTC").date;
+  for (const t of BUILTIN_TRACKERS) {
+    routines.checkins.log({ guild_id: "g1", user_id: "u1", tracker_id: t.id, day: today, value: t.kind === "text" ? null : 7, text: t.kind === "text" ? "x".repeat(300) : null, unit: t.unit, taken_at: null, logged_at: Date.now(), source: "dm" });
+    const view = routines.askView("g1", "u1", t);
+    assert.ok(view.components.length <= 5, t.id);
+    for (const r of view.components) {
+      const parts = (r.toJSON() as J).components ?? [];
+      assert.ok(parts.length <= 5, `${t.id} row too wide`);
+      for (const b of parts) {
+        assert.ok((b.custom_id ?? "").length <= 100, `${t.id} id`);
+        assert.ok((b.label ?? "").length <= 80, `${t.id} label`);
+      }
+    }
+    assert.ok(view.content.length <= 2000);
+  }
+});
+
+test("one tap logs your weight: tap the number, tap when, and the question turns into the log", async () => {
+  const { dms, routines, guild } = pretendDiscord();
+  const today = localClock("UTC").date;
+  routines.checkins.setOn("g1", "u1", tr("weight"), true, today);
+  routines.checkins.setPrivate("g1", "u1", "weight", true);
+  routines.checkins.log({ guild_id: "g1", user_id: "u1", tracker_id: "weight", day: addDays(today, -2), value: 182.4, text: null, unit: "lb", taken_at: null, logged_at: 1, source: "dm" });
+  routines.checkins.setAskAt("g1", "u1", "weight", "00:00");
+  await routines.tick();
+  const ask = dms[0]!;
+  assert.match(ask.content, /Tap your answer, then when/);
+  const ids = buttonsOf(ask.components).map((b) => b.custom_id);
+  assert.ok(ids.includes("ck:v:g1:weight:182.4"), "the last weight is a button");
+  assert.ok(ids.includes("ck:v:g1:weight:182"), "and nearby ones");
+
+  const updates: { content?: string; components?: { toJSON(): unknown }[] }[] = [];
+  const tap = (customId: string) =>
+    ({
+      customId,
+      user: { id: "u1" },
+      message: { id: ask.id },
+      isButton: () => true,
+      isModalSubmit: () => false,
+      inGuild: () => false,
+      update: async (p: { content?: string; components?: { toJSON(): unknown }[] }) => void updates.push(p),
+      deferUpdate: async () => {},
+      reply: async () => {},
+    }) as unknown as import("discord.js").ButtonInteraction;
+  void guild;
+  await routines.onButton(tap("ck:v:g1:weight:182"));
+  assert.match(updates[0]!.content!, /182 lb\*\*\. When did you weigh in\?/);
+  const timeIds = buttonsOf(updates[0]!.components!).map((b) => b.custom_id);
+  assert.deepEqual(timeIds.slice(0, 4), ["ck:at:g1:weight:182:0", "ck:at:g1:weight:182:30", "ck:at:g1:weight:182:60", "ck:at:g1:weight:182:120"]);
+
+  const before = Date.now();
+  await routines.onButton(tap("ck:at:g1:weight:182:30"));
+  const logs = routines.checkins.logs("g1", "u1", "weight", today);
+  const last = logs[logs.length - 1]!;
+  assert.equal(last.value, 182);
+  assert.equal(last.unit, "lb");
+  assert.ok(Math.abs(last.taken_at! - (before - 30 * 60_000)) < 2 * 60_000, "taken about 30 minutes ago");
+  assert.match(ask.edits[0]!, /✅ \*\*Weight\*\* logged · ⚖️ \*\*182 lb\*\*/);
+});
+
+test("meds is Yes / Not today, and Not today logs without asking when", async () => {
+  const { routines } = pretendDiscord();
+  const view = routines.askView("g1", "u1", tr("meds"));
+  const ids = buttonsOf(view.components).map((b) => b.custom_id);
+  assert.ok(ids.includes("ck:v:g1:meds:1") && ids.includes("ck:v:g1:meds:0"));
+  const journal = buttonsOf(routines.askView("g1", "u1", tr("journal")).components).map((b) => b.custom_id);
+  assert.ok(!journal.some((id) => id?.startsWith("ck:rep:")), "diary lines aren't repeated back as buttons");
 });

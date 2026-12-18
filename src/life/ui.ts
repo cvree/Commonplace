@@ -2,7 +2,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from "disc
 import { AREAS } from "../collections.js";
 import type { Birthday } from "../db.js";
 import { SYSTEMS, CADENCE_LABEL, describeWhen, system, type LifeSystem } from "./systems.js";
-import { addDays, isDue, startsWithSetup, streak, type Slot, type UserSystemState } from "./schedule.js";
+import { addDays, doneThisWeek, isDue, startsWithSetup, type Slot, type UserSystemState } from "./schedule.js";
 
 /** What a posted check-in holds, saved so its buttons can redraw it. */
 export interface DigestRecord {
@@ -124,8 +124,8 @@ export function renderBoard(name: string, states: Map<string, UserSystemState>, 
     .setColor(0x5865f2);
   for (const a of AREAS.filter((x) => x.chartName)) {
     const lines = SYSTEMS.filter((s) => s.area === a.key).map((s) => {
-      const n = streak(s, doneDays.get(s.id) ?? new Set(), today);
-      return `${icon(s)} ${s.emoji} ${s.name}${n >= 2 ? ` 🔥${n}` : ""}`;
+      const n = s.cadence === "daily" && states.get(s.id)?.on ? doneThisWeek(doneDays.get(s.id) ?? new Set(), today) : 0;
+      return `${icon(s)} ${s.emoji} ${s.name}${n ? ` ${n}/7` : ""}`;
     });
     embed.addFields({ name: `${a.emoji} ${a.label} (${a.chartName})`, value: lines.join("\n").slice(0, 1024), inline: true });
   }

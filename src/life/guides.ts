@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle } from "discord.js";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, type MessageActionRowComponentBuilder } from "discord.js";
 import { utcOffset } from "../time.js";
 import { parseBirthday } from "./ui.js";
 import type { LifeSystem } from "./systems.js";
@@ -449,6 +449,18 @@ export function guidePath(g: Guide, choice: string | null): GuideStep[] {
   return branch ? [...g.steps, ...branch, ...(g.after ?? [])] : g.steps;
 }
 
+/** Forms that only ask for a time of day: the walkthrough shows a one-tap time menu too ("HH:MM" values). */
+export const TIME_PICKS: Partial<Record<Ask, string[]>> = {
+  bedtime: ["21:00", "21:30", "22:00", "22:30", "23:00", "23:30", "00:00", "00:30", "01:00"],
+  "focus-time": ["07:00", "07:30", "08:00", "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "13:00", "14:00"],
+  "remind-daily": ["06:00", "07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "12:30", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00"],
+};
+
+function pickLabel(hhmm: string): string {
+  const [h, m] = hhmm.split(":").map(Number) as [number, number];
+  return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
 export const ASK_LABEL: Record<Ask, string> = {
   birthdays: "Add birthdays",
   bills: "List my bills",
@@ -468,7 +480,7 @@ export function renderWalkthrough(
   step: number,
   choice: string | null,
   opts: { note?: string; vars?: Record<string, string> } = {},
-): { content: string; components: ActionRowBuilder<ButtonBuilder>[] } {
+): { content: string; components: ActionRowBuilder<MessageActionRowComponentBuilder>[] } {
   const g = guideFor(s);
   const path = guidePath(g, choice);
   const at = Math.max(0, Math.min(step, path.length - 1));
@@ -492,10 +504,21 @@ export function renderWalkthrough(
 
   const c = choice ?? "-";
   const id = (action: string, ...rest: (string | number)[]) => ["life", action, uid, s.id, ...rest].join(":");
-  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+  const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
+  const picks = st.ask ? TIME_PICKS[st.ask] : undefined;
+  if (picks) {
+    rows.push(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(id("ts", at, c))
+          .setPlaceholder(st.ask === "focus-time" ? "Pick a time (weekdays)" : "Pick a time")
+          .addOptions(picks.map((p) => ({ label: pickLabel(p), value: p }))),
+      ),
+    );
+  }
   if (st.choose) {
     rows.push(
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
         st.choose.slice(0, 5).map((o) =>
           new ButtonBuilder()
             .setCustomId(id("gc", at, o.id))
@@ -507,9 +530,9 @@ export function renderWalkthrough(
     );
   }
   const extras: ButtonBuilder[] = [];
-  if (st.ask) extras.push(new ButtonBuilder().setCustomId(id("ga", at, c)).setLabel(ASK_LABEL[st.ask]).setEmoji("✍️").setStyle(ButtonStyle.Primary));
+  if (st.ask) extras.push(new ButtonBuilder().setCustomId(id("ga", at, c)).setLabel(picks ? "Type a different time" : ASK_LABEL[st.ask]).setEmoji("✍️").setStyle(picks ? ButtonStyle.Secondary : ButtonStyle.Primary));
   for (const l of st.links ?? []) extras.push(new ButtonBuilder().setLabel(l.label).setURL(l.url).setStyle(ButtonStyle.Link));
-  if (extras.length) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(extras.slice(0, 5)));
+  if (extras.length) rows.push(new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(extras.slice(0, 5)));
 
   const last = at === path.length - 1 && !forked;
   const nav = [
@@ -520,7 +543,7 @@ export function renderWalkthrough(
     new ButtonBuilder().setCustomId(id("gl", at, c)).setLabel("Finish later").setEmoji("⏸️").setStyle(ButtonStyle.Secondary),
   ];
   if (at === 0) nav.push(new ButtonBuilder().setCustomId(id("gd", "had")).setLabel("Already have this").setStyle(ButtonStyle.Secondary));
-  rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(nav));
+  rows.push(new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(nav));
   return { content, components: rows };
 }
 
