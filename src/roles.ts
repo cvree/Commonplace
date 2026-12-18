@@ -14,6 +14,8 @@ export interface Feature {
   emoji: string;
   label: string;
   blurb: string;
+  /** Only shown when this optional part is set up on the server (e.g. Fitbit needs Google Health keys). */
+  needs?: "fitbit";
 }
 
 /** Dodo features that can be switched on from the menu. */
@@ -22,7 +24,11 @@ export const FEATURES: Feature[] = [
   { key: "screen", emoji: "📱", label: "Screen time", blurb: "Send a screenshot each evening, get your week charted" },
   { key: "games", emoji: "🎮", label: "Game time", blurb: "Notes what you play and for how long" },
   { key: "printout", emoji: "🖨️", label: "Daily printout", blurb: "A one-page PDF of your day by DM each evening" },
-  { key: "birthdays", emoji: "🎂", label: "Birthday reminders", blurb: "Tell me birthdays, I ping you a week early" },
+  { key: "birthdays", emoji: "🎂", label: "Birthday reminders", blurb: "Add people with a tap, I remind you the day before and on the day" },
+  { key: "quizit", emoji: "🧩", label: "Quizit", blurb: "A word's definition each day, you type the word" },
+  { key: "quote", emoji: "💬", label: "Quote of the day", blurb: "One of your saved quotes, and how to use it today" },
+  { key: "forms", emoji: "📝", label: "Relationship forms", blurb: "A friendly DM with your form link: weekly check-in Saturdays, intimacy form on the 1st" },
+  { key: "fitbit", emoji: "⌚", label: "Fitbit sync", blurb: "Steps, sleep and weight from your watch, logged for you", needs: "fitbit" },
 ];
 
 /** A thing on the menu: a check-in (`t:weight`) or a feature (`f:screen`). */
@@ -121,7 +127,7 @@ export function pickerPosts(builtins: Tracker[], custom: Tracker[], features: Fe
 }
 
 export function postEmbed(p: PickerPost): EmbedBuilder {
-  const list = p.items.map((it) => `${it.emoji} **${it.label}** · ${it.blurb}`);
+  const list = p.items.map((it) => `${it.emoji} **${it.label}**\n-# ${it.blurb}`);
   if (p.plus) list.push(`${PLUS} **Make your own**`);
   const body = [p.description, list.length ? "" : null, ...list].filter((x) => x !== null).join("\n");
   return new EmbedBuilder()
