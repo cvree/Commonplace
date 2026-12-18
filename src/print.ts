@@ -32,6 +32,8 @@ export interface PrintInput {
   week?: { day: string; totals: DayTotals }[];
   /** A harder sudoku for the bonus side. */
   bonus?: Sudoku;
+  /** Small extras for the front: your quote of the day, today's Quizit, birthdays soon, and your watch. */
+  extras?: PrintExtras;
 }
 
 // Page geometry in points (1/72 inch): US Letter.
@@ -62,6 +64,15 @@ const KIND_NAME: Record<TimelineKind, string> = {
 };
 
 /** Drop emoji and other symbols the print fonts can't draw, and squeeze spaces. */
+export interface PrintExtras {
+  quote?: { text: string; today?: string };
+  /** The answer is printed upside down on the back. */
+  word?: { word: string; definition: string };
+  birthdays?: string[];
+  /** "8,430 steps · 6.8 h sleep · 182.4 lb" */
+  fit?: string;
+}
+
 export function clean(s: string): string {
   return s
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}\u{20E3}]/gu, "")
@@ -300,11 +311,57 @@ function front(p: PrintInput, rows: Row[], shown: number): string {
     }
     y += 10;
   }
+  y = extrasColumn(p.extras, rx, rw, y, out);
   if (y < 700) {
     out.push(heading(rx, y, "Notes", 11));
     for (let ly = y + 20; ly <= 752; ly += 18) out.push(`<line x1="${rx}" y1="${ly}" x2="${W - M}" y2="${ly}" stroke="${LIGHT}" stroke-width="0.8"/>`);
   }
   return page(out.join("\n"), `Dodo Daily · ${longDay(p.day)} · side 1`);
+}
+
+/** Quote, Quizit, birthdays and watch stats in the front's right column, each only if it fits. Returns the new y. */
+function extrasColumn(x: PrintExtras | undefined, rx: number, rw: number, y: number, out: string[]): number {
+  if (!x) return y;
+  const BOTTOM = 748;
+  if (x.fit && y + 30 < BOTTOM) {
+    out.push(heading(rx, y, "From your watch", 11));
+    out.push(text(rx, y + 15, wrap(x.fit, 8.5, rw, 1)[0] ?? "", { size: 8.5 }));
+    y += 34;
+  }
+  if (x.word && y + 62 < BOTTOM) {
+    out.push(heading(rx, y, "Quizit · what's the word?", 11));
+    const lines = wrap(x.word.definition, 8.5, rw, 2);
+    lines.forEach((l, k) => out.push(text(rx, y + 15 + k * 11, l, { size: 8.5, italic: true })));
+    const ly = y + 15 + lines.length * 11 + 12;
+    const letters = clean(x.word.word).length;
+    out.push(text(rx, ly, `${clean(x.word.word)[0]!.toUpperCase()}`, { size: 10, bold: true }));
+    out.push(`<line x1="${rx + 12}" y1="${ly + 2}" x2="${rx + rw - 60}" y2="${ly + 2}" stroke="${GREY}" stroke-width="0.7"/>`);
+    out.push(text(rx + rw, ly, `${letters} letters`, { size: 7.5, color: GREY, anchor: "end" }));
+    y = ly + 22;
+  }
+  if (x.quote) {
+    const q = wrap(`“${clean(x.quote.text)}”`, 8.5, rw, 5);
+    const t = x.quote.today ? wrap(`Today: ${x.quote.today}`, 8, rw, 3) : [];
+    const need = 18 + q.length * 11 + t.length * 10 + 16;
+    if (y + need < BOTTOM) {
+      out.push(heading(rx, y, "Quote of the day", 11));
+      q.forEach((l, k) => out.push(text(rx, y + 15 + k * 11, l, { size: 8.5, italic: true })));
+      const ty = y + 15 + q.length * 11 + 3;
+      t.forEach((l, k) => out.push(text(rx, ty + k * 10, l, { size: 8, color: "#444" })));
+      y += need;
+    }
+  }
+  if (x.birthdays?.length && y + 30 < BOTTOM) {
+    out.push(heading(rx, y, "Birthdays soon", 11));
+    y += 15;
+    for (const b of x.birthdays.slice(0, 3)) {
+      if (y + 12 > BOTTOM) break;
+      out.push(text(rx, y, wrap(b, 8.5, rw, 1)[0] ?? "", { size: 8.5 }));
+      y += 12;
+    }
+    y += 10;
+  }
+  return y;
 }
 
 // ───────── back: news and puzzles ─────────
@@ -412,7 +469,7 @@ function back(p: PrintInput, side: number): string {
   ans.push(`<rect x="${M}" y="${ay}" width="${CW}" height="${ah}" rx="6" fill="none" stroke="${LIGHT}" stroke-dasharray="3 3"/>`);
   ans.push(text(M + 10, ay + 14, "Yesterday's answers", { size: 9, bold: true }));
   ans.push(...wrap(`Riddle: ${z.yesterday.riddle[0]} ${z.yesterday.riddle[1]}.`, 8, CW - 90, 2).map((l, k) => text(M + 10, ay + 27 + k * 10, l, { size: 8 })));
-  ans.push(text(M + 10, ay + 27 + 22, `Unscramble: ${z.yesterday.scrambles.join(", ")}`, { size: 8 }));
+  ans.push(text(M + 10, ay + 27 + 22, `Unscramble: ${z.yesterday.scrambles.join(", ")}${p.extras?.word ? `   ·   Today's Quizit: ${clean(p.extras.word.word)}` : ""}`, { size: 8 }));
   const mc = Math.min(5.6, (ah - 8) / 9);
   ans.push(sudokuSvg(z.yesterday.sudoku.solution, W - M - 9 * mc - 6, ay + 4, mc, z.yesterday.sudoku.puzzle));
   out.push(`<g transform="rotate(180 ${cx} ${cy})">${ans.join("")}</g>`);

@@ -50,6 +50,8 @@ export interface Config {
   googleServiceAccountFile: string | null;
   /** Connector for the Gemini app / Claude (off unless a secret is set). */
   connector: { port: number; secret: string; ownerId: string } | null;
+  /** Fitbit / Pixel Watch sync through the Google Health API (off unless both are set; see docs/fitbit.md). */
+  fitbit: { clientId: string; clientSecret: string } | null;
 }
 
 function backupDir(): string | null {
@@ -95,5 +97,9 @@ export function loadConfig(): Config {
           ownerId: env("CONNECTOR_OWNER_DISCORD_ID"),
         }
       : null,
+    fitbit:
+      process.env.GOOGLE_HEALTH_CLIENT_ID && process.env.GOOGLE_HEALTH_CLIENT_SECRET
+        ? { clientId: process.env.GOOGLE_HEALTH_CLIENT_ID, clientSecret: process.env.GOOGLE_HEALTH_CLIENT_SECRET }
+        : null,
   };
 }

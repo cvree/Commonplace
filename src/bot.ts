@@ -32,7 +32,7 @@ import {
 import type { Config } from "./config.js";
 import { parseJson, type Brain } from "./brain/brain.js";
 import { QuotaError } from "./brain/limiter.js";
-import { CHANNEL_MODES, type ChannelMode, type StoredMessage, type Store } from "./db.js";
+import { CHANNEL_MODES, type ChannelMode, type StoredChannel, type StoredMessage, type Store } from "./db.js";
 import { AREAS, areaOfCollection, collection, collectionForChannel, defaultModeFor, emojiFor, isInboxLike } from "./collections.js";
 import { triage, planFor, type TriageInput, type TriageItem } from "./triage.js";
 import { extractUrls, platformOf, renderSummary, summarizeLink, worthSummarizing } from "./links.js";
@@ -70,7 +70,7 @@ import { describeImages, imageAttachments, imageParts } from "./media.js";
 import { barChartPng, chartPng, toSeries } from "./charts.js";
 import { ScreenLog, SCREEN_WORDS, dayFor, dayLabel, readScreenshot, readingLine, screenGuide, screenSummary, type Device } from "./screentime.js";
 import { buildTimeline, dayBounds, dayTotals, timelineText, weekLines, type DayData, type DayTotals } from "./timeline.js";
-import { printPdf, type PrintInput } from "./print.js";
+import { printPdf, type PrintExtras, type PrintInput } from "./print.js";
 import { fetchWorld, type WorldFeed } from "./news.js";
 import { dailyPuzzles, makeSudoku } from "./puzzles.js";
 import { eventLines, type GoogleCalendar } from "./calendar.js";
@@ -78,8 +78,9 @@ import type { ConnectorBackend } from "./connector.js";
 import { GameLog, gameSummary, playingFrom, sessionLines, duration } from "./games.js";
 import { isDisallowedIntents } from "./startup.js";
 import { Routines, type FeatureDM } from "./routines.js";
-import { birthdayCard, birthdayReminder, featureCard, hourLabel, hourMenu, leadsLabel, leadsMenu, offCard, parseLeads, removeMenu, DAILY_HOURS, type Card, type PersonRow } from "./setup.js";
-import { PLAIN_TAKE, QUOTE_BANK, answerQuiz, cleanQuote, pickQuote, pickWord, quizCard, quoteCard, seedOf, wordsFromSaved, type QuizState, type QuoteTake } from "./daily.js";
+import { FitbitClient, authUrl, checkinText, codeFrom, exchangeCode, fitLine, refreshTokens, type FitDay, type FitTokens } from "./fitbit.js";
+import { inDaysLabel, birthdayCard, birthdayReminder, featureCard, hourLabel, hourMenu, leadsLabel, leadsMenu, offCard, parseLeads, removeMenu, DAILY_HOURS, type Card, type PersonRow } from "./setup.js";
+import { PLAIN_TAKE, QUOTE_BANK, answerQuiz, cleanQuote, isQuoteChannel, isVocabChannel, pickQuote, pickWord, quizCard, quoteCard, seedOf, vocabFromPost, wordsFromSaved, type QuizState, type QuoteTake, type Word } from "./daily.js";
 import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, welcomeButtons, welcomePosts, type ChannelIds, type CheckItem } from "./welcome.js";
 import {
   CHAPTER_TITLE,
@@ -146,7 +147,9 @@ export class Dodo implements ConnectorBackend {
       morningHour: config.morningHour,
       feature: (guild, member, key, on) => this.setFeature(guild, member, key, on),
       featureOn: (guildId, userId, key) => this.featureOn(guildId, userId, key),
+      enabled: { fitbit: Boolean(config.fitbit) },
     });
+    this.fitbit = config.fitbit ? new FitbitClient(config.fitbit) : null;
   }
 
   /** Daily check-ins by DM and the pick-your-routines role menu. */
@@ -1335,6 +1338,8 @@ export class Dodo implements ConnectorBackend {
       case "quizit":
       case "quote":
         return this.dailySubs(guildId)[userId]?.[key] !== undefined;
+      case "fitbit":
+        return this.store.getState(`fit-on:${guildId}:${userId}`) === "1";
       default:
         return false;
     }
@@ -1378,12 +1383,18 @@ export class Dodo implements ConnectorBackend {
         const subs = this.dailySubs(guild.id);
         const mine = { ...(subs[member.id] ?? {}) };
         if (on) mine[key] = mine[key] ?? (key === "quote" ? this.config.morningHour : 12);
+        if (on && key === "quizit") void this.refreshVocab(guild).catch((e) => log("vocab definitions error", e));
         else delete mine[key];
         subs[member.id] = mine;
         this.store.setState(`daily:${guild.id}`, JSON.stringify(subs));
         const label = key === "quizit" ? "🧩 Quizit" : "💬 Quote of the day";
         return on ? card(`${label} is on. I sent you a DM to set it up.`) : off(`${label} is off`, "Tap it in the menu again any time.");
       }
+      case "fitbit":
+        if (!this.config.fitbit) return { text: "⌚ Fitbit sync isn't set up on this server yet." };
+        this.store.setState(`fit-on:${guild.id}:${member.id}`, on ? "1" : "");
+        if (!on) return off("⌚ Fitbit sync is off", "Nothing more is read from your watch. What was logged is kept.");
+        return card("⌚ **Fitbit sync is on.** I sent you a DM to connect it.");
       default:
         return { text: "I don't know that one." };
     }
@@ -1807,6 +1818,7 @@ export class Dodo implements ConnectorBackend {
       dailyAt: hour !== undefined ? at(hour) : undefined,
       ownWords: key === "quizit" ? this.savedWords(guild, userId).length : undefined,
       quotes: key === "quote" ? this.savedQuotes(guild, userId).length : undefined,
+      ...(key === "fitbit" ? this.fitbitInfo(guild.id, userId) : {}),
     });
   }
 
@@ -1814,25 +1826,99 @@ export class Dodo implements ConnectorBackend {
     return guild.members.cache.get(userId) ?? null;
   }
 
-  /** Words you saved in learning channels you can see, written like "laconic: using few words". */
-  private savedWords(guild: Guild, userId: string) {
+  /** Stored channels and threads that match, which this member can open (archived threads are looked up once). */
+  private channelsFor(guild: Guild, userId: string, match: (c: StoredChannel) => boolean): string[] {
     const m = this.memberIn(guild, userId);
     if (!m) return [];
-    const can = this.viewableBy(guild, m);
-    const entries = this.store.entriesIn(guild.id, "learning", 400).filter((e) => can.has(e.channel_id));
-    return wordsFromSaved(entries.flatMap((e) => [e.title, e.summary]));
+    const out: string[] = [];
+    for (const c of this.store.channels(guild.id)) {
+      if (c.mode === "off" || !match(c)) continue;
+      const ch = guild.channels.cache.get(c.id);
+      if (ch) {
+        if (ch.permissionsFor(m)?.has(PermissionFlagsBits.ViewChannel)) out.push(c.id);
+      } else if (!this.fetchedThreads.has(c.id)) {
+        // An archived thread isn't in the cache. Fetch it once in the background; it counts from then on.
+        this.fetchedThreads.add(c.id);
+        void guild.channels.fetch(c.id).catch(() => null);
+      }
+    }
+    return out;
+  }
+  private fetchedThreads = new Set<string>();
+  private fitbit: FitbitClient | null;
+
+  /**
+   * The words you can be quizzed on: every post in #vocab-words (or any vocab channel), plus learning saves
+   * written like "laconic: using few words". A bare word gets its definition from one batched AI call, kept.
+   */
+  private savedWords(guild: Guild, userId: string): Word[] {
+    const ids = this.channelsFor(guild, userId, (c) => isVocabChannel(c.name));
+    const posts = this.store.messagesInChannels(ids, 1000);
+    const defs = this.vocabDefs(guild.id);
+    const out = new Map<string, Word>();
+    for (const p of posts) {
+      const { words, bare } = vocabFromPost(p.content);
+      for (const w of words) out.set(w.word.toLowerCase(), w);
+      for (const b of bare) if (defs[b] && !out.has(b)) out.set(b, { word: b, definition: defs[b]!.definition, example: defs[b]!.example, mine: true });
+    }
+    const m = this.memberIn(guild, userId);
+    if (m) {
+      const can = this.viewableBy(guild, m);
+      const learning = this.store.entriesIn(guild.id, "learning", 400).filter((e) => can.has(e.channel_id));
+      for (const w of wordsFromSaved(learning.flatMap((e) => [e.title, e.summary]))) if (!out.has(w.word.toLowerCase())) out.set(w.word.toLowerCase(), w);
+    }
+    return [...out.values()];
   }
 
-  /** Quotes saved in channels you can see. */
+  private vocabDefs(guildId: string): Record<string, { definition: string; example?: string }> {
+    try {
+      return JSON.parse(this.store.getState(`qz-defs:${guildId}`) ?? "{}") as Record<string, { definition: string; example?: string }>;
+    } catch {
+      return {};
+    }
+  }
+
+  /** Define the bare words in vocab channels that don't have a definition yet: up to 40 per call, once a day. */
+  private async refreshVocab(guild: Guild): Promise<void> {
+    const dayKey = `qz-defs-day:${guild.id}`;
+    if (this.store.getState(dayKey) === this.today()) return;
+    this.store.setState(dayKey, this.today());
+    const ids = this.store.channels(guild.id).filter((c) => c.mode !== "off" && isVocabChannel(c.name)).map((c) => c.id);
+    const defs = this.vocabDefs(guild.id);
+    const need = [...new Set(this.store.messagesInChannels(ids, 1000).flatMap((p) => vocabFromPost(p.content).bare))].filter((w) => !defs[w]).slice(0, 40);
+    if (!need.length) return;
+    const raw = await this.brain.generate({
+      tier: "fast",
+      background: true,
+      system: "Define each word or phrase the way a good learner's dictionary would: plain, short (under 15 words), without using the word itself. Add one short natural example sentence that uses it.",
+      input: need.join("\n"),
+      json: {
+        type: "object",
+        properties: { words: { type: "array", items: { type: "object", properties: { word: { type: "string" }, definition: { type: "string" }, example: { type: "string" } }, required: ["word", "definition", "example"] } } },
+        required: ["words"],
+      },
+    });
+    const got = parseJson<{ words: { word: string; definition: string; example: string }[] }>(raw).words;
+    for (const w of got) {
+      const k = w.word.trim().toLowerCase();
+      if (need.includes(k) && w.definition && !w.definition.toLowerCase().includes(k)) defs[k] = { definition: w.definition.trim(), example: w.example?.trim() || undefined };
+    }
+    this.store.setState(`qz-defs:${guild.id}`, JSON.stringify(defs));
+    log(`Defined ${got.length} vocab words in ${guild.name}`);
+  }
+
+  /** Quotes and advice you can see: posts in your quotes channel and its threads, and any "Quote:" or "Advice:" thread. */
   private savedQuotes(guild: Guild, userId: string) {
-    const m = this.memberIn(guild, userId);
-    if (!m) return [];
-    const can = this.viewableBy(guild, m);
+    const ids = this.channelsFor(guild, userId, (c) => isQuoteChannel(c.name, c.collection));
+    const names = new Map(this.store.channels(guild.id).map((c) => [c.id, c.name]));
     return this.store
-      .entriesIn(guild.id, "quotes", 400)
-      .filter((e) => can.has(e.channel_id))
-      .map((e) => ({ id: e.message_id, text: this.store.message(e.message_id)?.content?.trim() || e.title, link: jumpLink(guild.id, e.channel_id, e.message_id) }))
-      .filter((q) => cleanQuote(q.text).length >= 8);
+      .messagesInChannels(ids, 800)
+      .map((msg) => {
+        // A thread named "Quote: …" or "Advice: …" holds it in its posts; the thread name is kept as the source.
+        const source = names.get(msg.channel_id) ?? "";
+        return { id: msg.id, text: msg.content.trim(), source, link: jumpLink(guild.id, msg.channel_id, msg.id) };
+      })
+      .filter((q) => cleanQuote(q.text).length >= 12 && cleanQuote(q.text).length <= 900 && !/^https?:\/\/\S+$/.test(q.text));
   }
 
   private recentList(key: string): string[] {
@@ -1869,10 +1955,13 @@ export class Dodo implements ConnectorBackend {
     const mine = pickQuote(this.savedQuotes(guild, userId), recent, seed);
     if (mine) {
       this.pushRecent(recentKey, mine.id);
-      return quoteCard(guild.id, mine.text, await this.quoteTake(mine.text), mine.link);
+      const take = await this.quoteTake(mine.text);
+      this.store.setState(`qt-today:${guild.id}:${userId}`, JSON.stringify({ day: this.today(), text: mine.text, today: take.today }));
+      return quoteCard(guild.id, mine.text, take, mine.link);
     }
     const bank = pickQuote(QUOTE_BANK, recent, seed)!;
     this.pushRecent(recentKey, bank.id);
+    this.store.setState(`qt-today:${guild.id}:${userId}`, JSON.stringify({ day: this.today(), text: bank.text, today: bank.take.today }));
     return quoteCard(guild.id, bank.text, bank.take);
   }
 
@@ -1894,11 +1983,37 @@ export class Dodo implements ConnectorBackend {
     }
   }
 
+  /** Today's quote, Quizit, birthdays and watch stats for the printout. No AI calls: printing stays cheap. */
+  private printExtras(guild: Guild, userId: string, day: string): PrintExtras {
+    const q = this.quizFor(guild, userId);
+    const sent = this.store.getState(`qt-today:${guild.id}:${userId}`);
+    let quote: PrintExtras["quote"];
+    const today = sent ? (JSON.parse(sent) as { day: string; text: string; today: string }) : null;
+    if (today?.day === this.today()) quote = { text: cleanQuote(today.text), today: today.today };
+    else {
+      const mine = pickQuote(this.savedQuotes(guild, userId), [], seedOf(`${userId}:${day}`));
+      const bank = QUOTE_BANK[seedOf(day) % QUOTE_BANK.length]!;
+      quote = mine ? { text: cleanQuote(mine.text) } : { text: bank.text, today: bank.take.today };
+    }
+    const soon = upcomingBirthdays(this.store.birthdays(guild.id).filter((b) => b.added_by === userId), this.today(), 14).map(({ b, inDays }) => `${b.name} · ${birthdayLabel(b)} (${inDaysLabel(inDays)})`);
+    const fit = this.fitDay(guild.id, userId, day);
+    return { word: { word: q.word, definition: q.definition }, quote, birthdays: soon, fit: fit ? fitLine(fit) || undefined : undefined };
+  }
+
   /** Runs every minute: sends each person's Quizit and quote at the hour they picked, once a day. */
   private async dailyTick(): Promise<void> {
     const clock = localClock(this.config.timezone);
     for (const guild of this.client.guilds.cache.values()) {
-      for (const [uid, picks] of Object.entries(this.dailySubs(guild.id))) {
+      const subs = this.dailySubs(guild.id);
+      if (Object.values(subs).some((p) => p.quizit !== undefined)) await this.refreshVocab(guild).catch((e) => log("vocab definitions error", e));
+      if (this.config.fitbit && clock.minute === 7) {
+        for (const c of this.store.statesLike(`fit-on:${guild.id}:`)) {
+          if (c.value !== "1") continue;
+          const uid = c.key.split(":")[2]!;
+          await this.fitbitSync(guild, uid).catch((e) => log("fitbit sync error", e));
+        }
+      }
+      for (const [uid, picks] of Object.entries(subs)) {
         for (const [key, hour] of Object.entries(picks)) {
           if (hour !== clock.hour) continue;
           const sentKey = `daily-sent:${guild.id}:${uid}:${key}`;
@@ -1911,6 +2026,48 @@ export class Dodo implements ConnectorBackend {
         }
       }
     }
+  }
+
+  // ───────────────────────── Fitbit (Google Health API; off unless configured) ─────────────────────────
+
+  private fitbitInfo(guildId: string, userId: string) {
+    if (!this.config.fitbit) return {};
+    const connected = Boolean(this.store.getState(`fit-tok:${guildId}:${userId}`));
+    let state = this.store.getState(`fit-state:${guildId}:${userId}`);
+    if (!state) {
+      state = Math.random().toString(36).slice(2, 12);
+      this.store.setState(`fit-state:${guildId}:${userId}`, state);
+    }
+    const last = this.store.getState(`fit-last:${guildId}:${userId}`);
+    return { fitbitConnected: connected, fitbitUrl: authUrl(this.config.fitbit, state), fitbitLast: last ? `${discordTime(Number(last), "R")}` : undefined };
+  }
+
+  private fitDay(guildId: string, userId: string, day: string): FitDay | null {
+    const raw = this.store.getState(`fit-day:${guildId}:${userId}:${day}`);
+    return raw ? (JSON.parse(raw) as FitDay) : null;
+  }
+
+  /** Read today from the watch, keep it, and fill in today's weight and sleep check-ins if they're still empty. */
+  private async fitbitSync(guild: Guild, userId: string, force = false): Promise<FitDay | null> {
+    if (!this.config.fitbit || !this.fitbit) return null;
+    const raw = this.store.getState(`fit-tok:${guild.id}:${userId}`);
+    if (!raw) return null;
+    const hourKey = `fit-hour:${guild.id}:${userId}`;
+    const clock = localClock(this.config.timezone);
+    const stamp = `${clock.date}:${clock.hour}`;
+    if (!force && this.store.getState(hourKey) === stamp) return this.fitDay(guild.id, userId, clock.date);
+    this.store.setState(hourKey, stamp);
+    const tok = await refreshTokens(this.config.fitbit, JSON.parse(raw) as FitTokens);
+    this.store.setState(`fit-tok:${guild.id}:${userId}`, JSON.stringify(tok));
+    const day = this.today();
+    const d = await this.fitbit.day(tok, day, addDays(day, -1), addDays(day, 1));
+    this.store.setState(`fit-day:${guild.id}:${userId}:${day}`, JSON.stringify(d));
+    this.store.setState(`fit-last:${guild.id}:${userId}`, String(Date.now()));
+    for (const kind of ["weight", "sleep"] as const) {
+      const text = checkinText(kind, d);
+      if (text) await this.routines.autoLog(guild, userId, kind, text).catch((e) => log(`fitbit ${kind} log failed`, e));
+    }
+    return d;
   }
 
   private async onSetupInteraction(i: ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction): Promise<void> {
@@ -2024,6 +2181,43 @@ export class Dodo implements ConnectorBackend {
       this.store.setState(`qz-cur:${guildId}:${uid}`, JSON.stringify(next));
       if (next.done === "shown") this.store.setState(`qz-recent:${guildId}:${uid}`, JSON.stringify(this.recentList(`qz-recent:${guildId}:${uid}`).filter((w) => w !== q.word.toLowerCase())));
       return redraw(quizCard(guildId, next, note));
+    }
+
+    // ── fitbit ──
+    if (kind === "fb") {
+      if (!this.config.fitbit || !this.fitbit) return void (await i.reply({ content: "Fitbit sync isn't set up on this server.", ephemeral: true }));
+      if (parts[2] === "paste" && i.isButton()) {
+        return void (await i.showModal(
+          new ModalBuilder()
+            .setCustomId(`su:fbm:${guildId}`)
+            .setTitle("Connect your Fitbit")
+            .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("url").setLabel("Paste the http://localhost/… address").setPlaceholder("http://localhost/?state=…&code=…").setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(2000))),
+        ));
+      }
+      if (parts[2] === "sync") {
+        await i.deferReply({ ephemeral: Boolean(i.guildId) });
+        const d = await this.fitbitSync(guild, uid, true);
+        return void (await i.editReply(d ? `🔄 Synced: ${fitLine(d) || "nothing new from your watch yet today"}.` : "I couldn't reach Google Health. Try **Reconnect**."));
+      }
+    }
+    if (kind === "fbm" && i.isModalSubmit()) {
+      if (!this.config.fitbit) return void (await i.reply({ content: "Fitbit sync isn't set up on this server.", ephemeral: true }));
+      const got = codeFrom(i.fields.getTextInputValue("url"));
+      const expect = this.store.getState(`fit-state:${guildId}:${uid}`);
+      if (!got) return void (await i.reply({ content: "That doesn't look like the right address. It should start with `http://localhost/` and have `code=` in it.", ephemeral: true }));
+      if (got.state && expect && got.state !== expect) return void (await i.reply({ content: "That link is from an older sign-in. Open the newest sign-in link and try again.", ephemeral: true }));
+      await i.deferUpdate();
+      try {
+        const tok = await exchangeCode(this.config.fitbit, got.code);
+        this.store.setState(`fit-tok:${guildId}:${uid}`, JSON.stringify(tok));
+        this.store.setState(`fit-on:${guildId}:${uid}`, "1");
+        await this.fitbitSync(guild, uid, true).catch(() => null);
+      } catch (e) {
+        return void (await i.followUp({ content: `I couldn't connect: ${(e as Error).message.slice(0, 300)}`, ephemeral: true }));
+      }
+      const card = this.featureSetupCard(guild, uid, "fitbit");
+      if (card) await i.editReply({ embeds: card.embeds, components: card.components });
+      return;
     }
 
     // ── quote ──
@@ -3036,6 +3230,7 @@ export class Dodo implements ConnectorBackend {
       world: await this.worldFeed(this.today()),
       puzzles: dailyPuzzles(`${day}:${userId}`, `${addDays(day, -1)}:${userId}`, weekdayOf(day), rawWords),
       ...(sunday ? { week: await this.weekTotals(guild, userId, day), bonus: makeSudoku(`bonus:${day}:${userId}`, "tricky") } : {}),
+      extras: this.printExtras(guild, userId, day),
     };
     const { pdf, pages } = await printPdf(input);
     return { file: new AttachmentBuilder(pdf, { name: `dodo-daily-${day}.pdf` }), pages };

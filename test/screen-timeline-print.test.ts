@@ -371,3 +371,21 @@ test("the bar chart draws one bar per day, a goal line, and labels", () => {
   assert.match(svg, />Tue</);
   assert.match(svg, /viewBox/);
 });
+
+test("the front carries your quote, Quizit and birthdays, with the Quizit answer upside down on the back", () => {
+  const extras = {
+    word: { word: "laconic", definition: "Using very few words" },
+    quote: { text: "How we spend our days is how we spend our lives.", today: "Swap one scroll session for a walk." },
+    birthdays: ["Mom · Mar 3 (tomorrow)"],
+    fit: "8,430 steps · 6.8 h sleep · 182.4 lb",
+  };
+  const [front, back] = printPages(printInput({ extras }));
+  assert.match(front!, /Quizit/);
+  assert.match(front!, /Using very few words/);
+  assert.doesNotMatch(front!, /laconic/, "the answer isn't on the front");
+  assert.match(front!, /Quote of the day/);
+  assert.match(front!, /Birthdays soon/);
+  assert.match(front!, /From your watch/);
+  assert.match(back!, /Today&#39;s Quizit: laconic|Today's Quizit: laconic/);
+  assert.equal(printPages(printInput({ extras })).length, 2, "still one sheet");
+});

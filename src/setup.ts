@@ -133,6 +133,10 @@ export interface FeatureInfo {
   ownWords?: number;
   /** For quote: how many quotes you've saved. */
   quotes?: number;
+  /** For fitbit: the Google sign-in link, and what's synced so far. */
+  fitbitUrl?: string;
+  fitbitConnected?: boolean;
+  fitbitLast?: string;
 }
 
 interface CardSpec {
@@ -212,6 +216,26 @@ function spec(key: string, g: string, f: FeatureInfo): CardSpec | null {
           "Tap **Send one now** to try it.",
         ],
         buttons: [btn(`su:qt:now:${g}`, "Send one now", "💬", ButtonStyle.Primary), btn(`su:time:${g}:quote`, "Change time", "⏰")],
+      };
+    case "fitbit":
+      if (f.fitbitConnected)
+        return {
+          color: 0x00b0b9,
+          title: "⌚ Fitbit sync",
+          what: `Connected. Every hour I read your steps, sleep and weight.${f.fitbitLast ? `\nLast sync: **${f.fitbitLast}**` : ""}`,
+          steps: ["Weigh in or wake up, and it's logged for you. If it's already synced, I won't ask that check-in.", "Steps show up on your printout and Sunday recap.", "Tap **Sync now** if you just synced your watch."],
+          buttons: [btn(`su:fb:sync:${g}`, "Sync now", "🔄", ButtonStyle.Primary), btn(`su:fb:paste:${g}`, "Reconnect", "🔗")],
+        };
+      return {
+        color: 0x00b0b9,
+        title: "⌚ Fitbit sync",
+        what: "Connect your Fitbit once and I'll log steps, sleep and weight for you. Takes about a minute.",
+        steps: [
+          f.fitbitUrl ? `**[Open the Google sign-in](${f.fitbitUrl})** and pick the Google account your Fitbit uses.` : "Open the Google sign-in link.",
+          "Tap **Allow**. You'll land on a page that says it can't be reached. That's expected.",
+          "Copy that page's whole address (it starts with `http://localhost`), tap **Paste the link** and paste it.",
+        ],
+        buttons: [btn(`su:fb:paste:${g}`, "Paste the link", "🔗", ButtonStyle.Primary)],
       };
     default:
       return null;

@@ -131,6 +131,28 @@ export function wordsFromSaved(texts: string[]): Word[] {
   return out;
 }
 
+/** A vocab channel: #vocab-words, #vocab, #words, #word-of-the-day… */
+export function isVocabChannel(name: string): boolean {
+  return /vocab|^words?\b|word-?of-?the-?day|wotd/i.test(name);
+}
+
+/** Where quotes and advice live: the quotes collection, plus any channel or thread named "Quote: …" or "Advice: …". */
+export function isQuoteChannel(name: string, collection: string | null): boolean {
+  return collection === "quotes" || /^(quotes?|advice)\b/i.test(name.trim());
+}
+
+/**
+ * The words in a vocab channel post. "word: meaning" lines are read as-is; a line that's just a word or two
+ * ("laconic", "per se") is a bare word that still needs a definition.
+ */
+export function vocabFromPost(content: string): { words: Word[]; bare: string[] } {
+  const lines = content.split(/\n+/).map((l) => l.replace(/^[\s•\-*\d.)]+/, "").replace(/[*_`]/g, "").trim()).filter(Boolean);
+  const words = wordsFromSaved(lines);
+  const got = new Set(words.map((w) => w.word.toLowerCase()));
+  const bare = lines.filter((l) => /^[A-Za-z][A-Za-z'-]{2,24}( [A-Za-z'-]{2,24}){0,2}$/.test(l) && !got.has(l.toLowerCase())).map((l) => l.toLowerCase());
+  return { words, bare: [...new Set(bare)] };
+}
+
 /** Today's word: one of yours most days (2 of 3) when you have some, never one from the last 30 quizzes. */
 export function pickWord(mine: Word[], recent: string[], seed: number): Word {
   const fresh = (list: Word[]) => list.filter((w) => !recent.includes(norm(w.word)));
@@ -197,7 +219,7 @@ export const PLAIN_TAKE: QuoteTake = {
 /** A saved quote's text, without "quote:" in front or wrapping quote marks. */
 export function cleanQuote(s: string): string {
   return s
-    .replace(/^\s*(quote|q)\s*[:\-–—]\s*/i, "")
+    .replace(/^\s*(quote|q|advice)\s*[:\-–—]\s*/i, "")
     .trim()
     .replace(/^["“”']+|["“”']+$/g, "")
     .trim();

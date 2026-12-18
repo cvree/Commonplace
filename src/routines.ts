@@ -78,6 +78,8 @@ export interface RoutineHooks {
   /** Switch a feature on or off for someone. Returns a short line and the setup card for their DM. */
   feature(guild: Guild, member: GuildMember, key: string, on: boolean): Promise<FeatureDM>;
   featureOn(guildId: string, userId: string, key: string): boolean;
+  /** Optional parts the server has set up (a feature with `needs` is hidden until then). */
+  enabled?: { fitbit?: boolean };
 }
 
 /** What a feature sends when it's switched: a line (for slash replies) and the card for the DM. */
@@ -146,7 +148,7 @@ export class Routines {
   // ───────────────────────── the menu ─────────────────────────
 
   private posts(guildId: string): PickerPost[] {
-    return pickerPosts(BUILTIN_TRACKERS, this.checkins.custom(guildId));
+    return pickerPosts(BUILTIN_TRACKERS, this.checkins.custom(guildId), this.features());
   }
 
   /**
@@ -209,13 +211,31 @@ export class Routines {
     }
   }
 
+  /**
+   * Log a check-in for someone from another source (their watch), only if it's on for them and not logged today.
+   * Goes through the same reader as a typed answer. True when it logged.
+   */
+  async autoLog(guild: Guild, userId: string, trackerId: string, text: string): Promise<boolean> {
+    const tr = this.checkins.tracker(guild.id, trackerId);
+    if (!tr || !this.checkins.isOn(guild.id, userId, tr.id) || this.checkins.loggedOn(guild.id, userId, tr.id, this.today())) return false;
+    const ans = parseAnswer(tr, text);
+    if (!ans.ok) return false;
+    await this.record(guild, userId, tr, ans, "command");
+    return true;
+  }
+
   /** Every menu item: the check-ins, then Dodo's features. */
   menuItems(guildId: string): PickItem[] {
     return this.allItems(guildId);
   }
 
   private allItems(guildId: string): PickItem[] {
-    return [...this.checkins.trackers(guildId).map(trackerItem), ...FEATURES.map(featureItem)];
+    return [...this.checkins.trackers(guildId).map(trackerItem), ...this.features().map(featureItem)];
+  }
+
+  /** The features this server offers: optional ones only once they're set up. */
+  private features() {
+    return FEATURES.filter((f) => !f.needs || this.hooks.enabled?.[f.needs]);
   }
 
   /** Make any missing roles, and keep names in step with the menu. Skipped quietly without Manage Roles. */

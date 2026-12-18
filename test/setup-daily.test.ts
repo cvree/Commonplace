@@ -86,3 +86,48 @@ test("quotes: cleaned, not repeated, and a bank to start with", () => {
   assert.equal(pickQuote([], [], 0), null);
   assert.ok(QUOTE_BANK.every((q) => q.take.meaning && q.take.today && q.take.question));
 });
+
+import { isQuoteChannel, isVocabChannel, vocabFromPost } from "../src/daily.js";
+import { authUrl, checkinText, codeFrom, exchangeCode, fitLine, refreshTokens, sleepFor, stepsByDay, weightFor } from "../src/fitbit.js";
+
+test("Quizit reads #vocab-words posts: defined lines as-is, bare words to define", () => {
+  assert.ok(isVocabChannel("vocab-words"));
+  assert.ok(!isVocabChannel("quotes-to-quote"));
+  assert.ok(isQuoteChannel("quotes-to-quote", null));
+  assert.ok(isQuoteChannel("Advice: post is progress", "relationships"));
+  assert.ok(!isQuoteChannel("gifts", "gifts"));
+  const v = vocabFromPost("laconic: using very few words\n• Sanguine\n- per se\nwhat a day this has been honestly");
+  assert.deepEqual(v.words.map((w) => w.word), ["laconic"]);
+  assert.deepEqual(v.bare, ["sanguine", "per se"]);
+});
+
+test("Fitbit: sign-in link, pasted code, tokens", async () => {
+  const cfg = { clientId: "cid", clientSecret: "sec" };
+  const url = new URL(authUrl(cfg, "st8"));
+  assert.equal(url.searchParams.get("redirect_uri"), "http://localhost");
+  assert.equal(url.searchParams.get("access_type"), "offline");
+  assert.match(url.searchParams.get("scope")!, /googlehealth\.sleep\.readonly/);
+  assert.deepEqual(codeFrom("http://localhost/?state=st8&code=4/0AbcDEF-ghi&scope=x"), { code: "4/0AbcDEF-ghi", state: "st8" });
+  assert.deepEqual(codeFrom("localhost/?code=4/0AbcDEFghijk"), { code: "4/0AbcDEFghijk", state: null });
+  assert.equal(codeFrom("http://localhost/?error=access_denied"), null);
+  const fake = async () => ({ ok: true, status: 200, json: async () => ({ access_token: "A", refresh_token: "R", expires_in: 3600 }), text: async () => "" });
+  const tok = await exchangeCode(cfg, "c", fake, 0);
+  assert.deepEqual(tok, { access: "A", refresh: "R", expires: 3_540_000 });
+  assert.equal(await refreshTokens(cfg, tok, fake, 1000), tok, "not expired: no call");
+  const noRefresh = async () => ({ ok: true, status: 200, json: async () => ({ access_token: "B", expires_in: 3600 }), text: async () => "" });
+  assert.equal((await refreshTokens(cfg, tok, noRefresh, 4_000_000)).refresh, "R", "keeps the old refresh token");
+});
+
+test("Fitbit: steps, sleep and weight read from Google Health answers into check-in text", () => {
+  assert.deepEqual(stepsByDay({ rollupDataPoints: [{ civilStartTime: "2026-12-18T00:00:00", steps: { countSum: "8430" } }, { civilStartTime: { date: { year: 2026, month: 12, day: 17 } }, steps: { countSum: 100 } }] }), { "2026-12-18": 8430, "2026-12-17": 100 });
+  const sleep = { dataPoints: [{ sleep: { interval: { civilEndTime: "2026-12-18T06:45:00" }, summary: { minutesAsleep: "407" } } }, { sleep: { interval: { civilEndTime: "2026-12-18T15:00:00" }, summary: { minutesAsleep: "40" } } }] };
+  assert.deepEqual(sleepFor(sleep, "2026-12-18"), { minutes: 407, wokeAt: "06:45" });
+  assert.equal(sleepFor(sleep, "2026-12-17"), null);
+  const weight = { dataPoints: [{ weight: { sampleTime: { civilTime: "2026-12-18T07:10:00" }, weightGrams: "82735" } }] };
+  assert.deepEqual(weightFor(weight, "2026-12-18"), { lb: 182.4, at: "07:10" });
+  const d = { day: "2026-12-18", steps: 8430, sleepMin: 407, wokeAt: "06:45", weightLb: 182.4, weighedAt: "07:10" };
+  assert.equal(checkinText("weight", d), "182.4 at 7:10am");
+  assert.equal(checkinText("sleep", d), "6.8, woke 6:45am");
+  assert.equal(fitLine(d), "8,430 steps · 6.8 h sleep · 182.4 lb");
+  assert.equal(checkinText("weight", { ...d, weightLb: null }), null);
+});

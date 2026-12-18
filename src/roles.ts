@@ -14,6 +14,8 @@ export interface Feature {
   emoji: string;
   label: string;
   blurb: string;
+  /** Only shown when this optional part is set up on the server (e.g. Fitbit needs Google Health keys). */
+  needs?: "fitbit";
 }
 
 /** Dodo features that can be switched on from the menu. */
@@ -25,6 +27,7 @@ export const FEATURES: Feature[] = [
   { key: "birthdays", emoji: "🎂", label: "Birthday reminders", blurb: "Add people with a tap, I remind you the day before and on the day" },
   { key: "quizit", emoji: "🧩", label: "Quizit", blurb: "A word's definition each day, you type the word" },
   { key: "quote", emoji: "💬", label: "Quote of the day", blurb: "One of your saved quotes, and how to use it today" },
+  { key: "fitbit", emoji: "⌚", label: "Fitbit sync", blurb: "Steps, sleep and weight from your watch, logged for you", needs: "fitbit" },
 ];
 
 /** A thing on the menu: a check-in (`t:weight`) or a feature (`f:screen`). */

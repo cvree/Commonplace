@@ -659,6 +659,11 @@ export class Store {
     return row?.value ?? null;
   }
 
+  /** Every state row whose key starts with `prefix`. */
+  statesLike(prefix: string): { key: string; value: string }[] {
+    return this.db.prepare("SELECT key, value FROM state WHERE substr(key, 1, ?) = ?").all(prefix.length, prefix) as any;
+  }
+
   setState(key: string, value: string): void {
     this.db
       .prepare("INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
@@ -889,6 +894,13 @@ export class Store {
            added_by = excluded.added_by, source_message_id = excluded.source_message_id`,
       )
       .run(guildId, key, name.trim(), month, day, addedBy, sourceMessageId);
+  }
+
+  /** Messages in these channels, newest first. */
+  messagesInChannels(channelIds: string[], limit = 500): StoredMessage[] {
+    if (!channelIds.length) return [];
+    const marks = channelIds.map(() => "?").join(",");
+    return this.db.prepare(`SELECT * FROM messages WHERE channel_id IN (${marks}) ORDER BY created_at DESC LIMIT ?`).all(...channelIds, limit) as any;
   }
 
   deleteBirthday(guildId: string, key: string): void {
