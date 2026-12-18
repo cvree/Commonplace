@@ -6,6 +6,7 @@ import {
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
+  EmbedBuilder,
   ModalBuilder,
   PermissionFlagsBits,
   StringSelectMenuBuilder,
@@ -65,6 +66,7 @@ import { parseTime } from "./life/guides.js";
 import { addDays } from "./life/schedule.js";
 import { chartPng } from "./charts.js";
 import { localClock, discordTime } from "./time.js";
+import { trackerCard, type Card } from "./setup.js";
 import { FEATURES, PLUS, featureItem, itemFor, pickerPosts, postEmbed, postReactions, roleName, trackerItem, type PickItem, type PickerPost } from "./roles.js";
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
@@ -73,9 +75,15 @@ const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...arg
 export interface RoutineHooks {
   timezone: string;
   morningHour: number;
-  /** Switch a feature on or off for someone. Returns one or two lines for their DM. */
-  feature(guild: Guild, member: GuildMember, key: string, on: boolean): Promise<string>;
+  /** Switch a feature on or off for someone. Returns a short line and the setup card for their DM. */
+  feature(guild: Guild, member: GuildMember, key: string, on: boolean): Promise<FeatureDM>;
   featureOn(guildId: string, userId: string, key: string): boolean;
+}
+
+/** What a feature sends when it's switched: a line (for slash replies) and the card for the DM. */
+export interface FeatureDM {
+  text: string;
+  card?: Card;
 }
 
 interface PickerState {
@@ -201,6 +209,11 @@ export class Routines {
     }
   }
 
+  /** Every menu item: the check-ins, then Dodo's features. */
+  menuItems(guildId: string): PickItem[] {
+    return this.allItems(guildId);
+  }
+
   private allItems(guildId: string): PickItem[] {
     return [...this.checkins.trackers(guildId).map(trackerItem), ...FEATURES.map(featureItem)];
   }
@@ -295,10 +308,10 @@ export class Routines {
     const tr = item.key.startsWith("t:") ? this.checkins.tracker(guild.id, item.key.slice(2)) : undefined;
     if (item.key.startsWith("t:") && !tr) return "That check-in is gone.";
     // Switch it first, so the role change below (which Discord reports back to us) finds it already done.
-    let featureText = "";
+    let featureDm: FeatureDM | null = null;
     if (!already) {
       if (tr) this.checkins.setOn(guild.id, member.id, tr, on, this.today());
-      else featureText = await this.hooks.feature(guild, member, item.key.slice(2), on);
+      else featureDm = await this.hooks.feature(guild, member, item.key.slice(2), on);
     }
     if (via !== "role") {
       const roleId = await this.roleFor(guild, item, on).catch(() => null);
@@ -308,21 +321,19 @@ export class Routines {
       }
     }
     if (already) return on ? `${item.emoji} ${item.label} is already on.` : `${item.emoji} ${item.label} is already off.`;
-    let text: string;
-    let components: ActionRowBuilder<ButtonBuilder>[] = [];
     if (tr) {
       if (on) {
         const v = await this.welcomeView(guild, member.id, tr);
-        text = v.content;
-        components = v.components;
-      } else {
-        text = `${tr.emoji} **${tr.name} is off.** I won't ask anymore. Everything you logged is kept: \`/checkin history\` shows it. Tap it in the menu again any time.`;
+        await member.send({ embeds: v.embeds, components: v.components }).catch(() => null);
+        return `${tr.emoji} **${tr.name} is on.** I sent you a DM with the details.`;
       }
-    } else {
-      text = featureText;
+      const text = `${tr.emoji} **${tr.name} is off.** I won't ask anymore. Everything you logged is kept: \`/checkin history\` shows it. Tap it in the menu again any time.`;
+      await member.send({ embeds: [new EmbedBuilder().setColor(0x99aab5).setDescription(text)] }).catch(() => null);
+      return text;
     }
-    await member.send({ content: text, components }).catch(() => null);
-    return text;
+    const dm = featureDm ?? { text: `${item.emoji} ${item.label}` };
+    await member.send(dm.card ? { content: dm.card.content, embeds: dm.card.embeds, components: dm.card.components } : { content: dm.text }).catch(() => null);
+    return dm.text;
   }
 
   /** The "you're on" DM for a check-in: when I'll ask, how to log, and buttons to change it. */
@@ -333,19 +344,17 @@ export class Routines {
     const late = this.nowMinutes() > minutesOf(u.ask_at) && !this.checkins.loggedOn(guild.id, userId, tr.id, today);
     if (late) this.store.setState(`ck-skip:${guild.id}:${userId}:${tr.id}:${today}`, "1");
     const ch = u.private ? null : await this.logChannel(guild, tr).catch(() => null);
-    const where = ch ? `Each answer is logged in <#${ch.id}>.` : "Your answers stay here in our DMs.";
-    return {
-      content: [
-        `${tr.emoji} **${tr.name} is on.**`,
-        `Every day at **${prettyTime(u.ask_at)}** I'll DM you: _${tr.question}_`,
-        late ? "Today's time has passed, so the first one comes tomorrow. Already done today? Tap **Log now**." : "",
-        `**Log before then and I won't message you that day.** Reply to me (\`${example(tr)}\`)${ch ? `, post in <#${ch.id}>` : ""}, or use \`/checkin log\`.`,
-        where,
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      components: [this.settingsRow(guild.id, tr, Boolean(u.private), ch?.name ?? tr.channel)],
-    };
+    const embed = trackerCard({
+      emoji: tr.emoji,
+      name: tr.name,
+      question: tr.question,
+      at: prettyTime(u.ask_at),
+      example: example(tr),
+      late,
+      channelId: ch?.id ?? null,
+      color: trackerItem(tr).color,
+    });
+    return { embeds: [embed], components: [this.settingsRow(guild.id, tr, Boolean(u.private), ch?.name ?? tr.channel)] };
   }
 
   private settingsRow(guildId: string, tr: Tracker, priv: boolean, channelName: string) {
@@ -1090,7 +1099,7 @@ export class Routines {
         const tr = pickTracker();
         await i.deferReply({ ephemeral: true });
         const text = await this.setItem(guild, member, trackerItem(tr), sub === "on", "command");
-        return void i.editReply(`${text}${sub === "on" ? "\n_I sent you a DM with the details._" : ""}`.slice(0, 1990));
+        return void i.editReply(text.slice(0, 1990));
       }
       case "time": {
         const tr = pickTracker();

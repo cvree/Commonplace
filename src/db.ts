@@ -891,6 +891,10 @@ export class Store {
       .run(guildId, key, name.trim(), month, day, addedBy, sourceMessageId);
   }
 
+  deleteBirthday(guildId: string, key: string): void {
+    this.db.prepare("DELETE FROM people WHERE guild_id = ? AND key = ?").run(guildId, key);
+  }
+
   birthdays(guildId: string): Birthday[] {
     return this.db.prepare("SELECT key, name, month, day, added_by, source_message_id FROM people WHERE guild_id = ? ORDER BY month, day").all(guildId) as any;
   }

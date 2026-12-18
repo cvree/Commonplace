@@ -22,7 +22,9 @@ export const FEATURES: Feature[] = [
   { key: "screen", emoji: "📱", label: "Screen time", blurb: "Send a screenshot each evening, get your week charted" },
   { key: "games", emoji: "🎮", label: "Game time", blurb: "Notes what you play and for how long" },
   { key: "printout", emoji: "🖨️", label: "Daily printout", blurb: "A one-page PDF of your day by DM each evening" },
-  { key: "birthdays", emoji: "🎂", label: "Birthday reminders", blurb: "Tell me birthdays, I ping you a week early" },
+  { key: "birthdays", emoji: "🎂", label: "Birthday reminders", blurb: "Add people with a tap, I remind you the day before and on the day" },
+  { key: "quizit", emoji: "🧩", label: "Quizit", blurb: "A word's definition each day, you type the word" },
+  { key: "quote", emoji: "💬", label: "Quote of the day", blurb: "One of your saved quotes, and how to use it today" },
 ];
 
 /** A thing on the menu: a check-in (`t:weight`) or a feature (`f:screen`). */
@@ -121,7 +123,7 @@ export function pickerPosts(builtins: Tracker[], custom: Tracker[], features: Fe
 }
 
 export function postEmbed(p: PickerPost): EmbedBuilder {
-  const list = p.items.map((it) => `${it.emoji} **${it.label}** · ${it.blurb}`);
+  const list = p.items.map((it) => `${it.emoji} **${it.label}**\n-# ${it.blurb}`);
   if (p.plus) list.push(`${PLUS} **Make your own**`);
   const body = [p.description, list.length ? "" : null, ...list].filter((x) => x !== null).join("\n");
   return new EmbedBuilder()

@@ -10,6 +10,10 @@ import {
   Partials,
   StringSelectMenuBuilder,
   PermissionFlagsBits,
+  EmbedBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   type AutocompleteInteraction,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
@@ -26,7 +30,7 @@ import {
   type MessageActionRowComponentBuilder,
 } from "discord.js";
 import type { Config } from "./config.js";
-import type { Brain } from "./brain/brain.js";
+import { parseJson, type Brain } from "./brain/brain.js";
 import { QuotaError } from "./brain/limiter.js";
 import { CHANNEL_MODES, type ChannelMode, type StoredMessage, type Store } from "./db.js";
 import { AREAS, areaOfCollection, collection, collectionForChannel, defaultModeFor, emojiFor, isInboxLike } from "./collections.js";
@@ -73,7 +77,9 @@ import { eventLines, type GoogleCalendar } from "./calendar.js";
 import type { ConnectorBackend } from "./connector.js";
 import { GameLog, gameSummary, playingFrom, sessionLines, duration } from "./games.js";
 import { isDisallowedIntents } from "./startup.js";
-import { Routines } from "./routines.js";
+import { Routines, type FeatureDM } from "./routines.js";
+import { birthdayCard, birthdayReminder, featureCard, hourLabel, hourMenu, leadsLabel, leadsMenu, offCard, parseLeads, removeMenu, DAILY_HOURS, type Card, type PersonRow } from "./setup.js";
+import { PLAIN_TAKE, QUOTE_BANK, answerQuiz, cleanQuote, pickQuote, pickWord, quizCard, quoteCard, seedOf, wordsFromSaved, type QuizState, type QuoteTake } from "./daily.js";
 import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, welcomeButtons, welcomePosts, type ChannelIds, type CheckItem } from "./welcome.js";
 import {
   CHAPTER_TITLE,
@@ -220,6 +226,7 @@ export class Dodo implements ConnectorBackend {
     setInterval(() => this.runBacklog().catch((e) => log("backlog error", e)), 10 * 60_000);
     setInterval(() => this.maybeWeeklyReview().catch((e) => log("review error", e)), 5 * 60_000);
     setInterval(() => this.lifeTick().catch((e) => log("life systems error", e)), 60_000);
+    setInterval(() => this.dailyTick().catch((e) => log("daily DM error", e)), 60_000);
     setInterval(() => this.gameTick().catch((e) => log("game time error", e)), 60_000);
     setInterval(() => this.routines.tick().catch((e) => log("check-in error", e)), 60_000);
     this.games.closeStale(); // sessions cut off while the bot was offline end where they were last seen
@@ -855,6 +862,12 @@ export class Dodo implements ConnectorBackend {
         if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
       });
     }
+    if ((i.isButton() || i.isStringSelectMenu() || i.isModalSubmit()) && i.customId.startsWith("su:")) {
+      return this.onSetupInteraction(i).catch(async (err) => {
+        log("setup card error", err);
+        if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
+      });
+    }
     if (i.isButton() && i.customId.startsWith("tour:")) return this.onTourButton(i);
     if (i.isStringSelectMenu() && i.customId.startsWith("pk:")) return this.onPickMenu(i);
     if (i.isButton()) {
@@ -947,7 +960,7 @@ export class Dodo implements ConnectorBackend {
         const when = parseBirthday(i.options.getString("date", true));
         if (!when) return void i.reply({ content: "I couldn't read that date. Try \"March 3\" or \"3/3\".", ephemeral: true });
         this.store.setBirthday(guild.id, name, when.month, when.day, i.user.id, null);
-        await i.reply({ content: `🎂 Saved: ${name}, ${birthdayLabel(when)}. I'll remind you a week before and on the day.`, ephemeral: true });
+        await i.reply({ content: `🎂 Saved: ${name}, ${birthdayLabel(when)}. I'll remind you ${leadsLabel(this.birthdayLeads(guild.id, i.user.id))}.`, ephemeral: true });
         return;
       }
       case "birthdays": {
@@ -1319,49 +1332,60 @@ export class Dodo implements ConnectorBackend {
         return Boolean(this.printAuto(guildId)[userId]);
       case "birthdays":
         return this.store.lifeStates(guildId, userId).get("birthday-reminders")?.on ?? false;
+      case "quizit":
+      case "quote":
+        return this.dailySubs(guildId)[userId]?.[key] !== undefined;
       default:
         return false;
     }
   }
 
-  /** Switch a Dodo feature on or off from the routines menu. Returns the DM text. */
-  private async setFeature(guild: Guild, member: GuildMember, key: string, on: boolean): Promise<string> {
-    const tz = this.config.timezone;
-    const at = (h: number) => discordTime(localTime(tz, this.today(), h, 0), "t");
+  /** Switch a Dodo feature on or off from the routines menu. Returns a line, and the setup card for the DM. */
+  private async setFeature(guild: Guild, member: GuildMember, key: string, on: boolean): Promise<FeatureDM> {
+    const off = (title: string, line: string): FeatureDM => ({ text: `**${title}.** ${line}`, card: offCard(title, line) });
+    const card = (text: string): FeatureDM => ({ text, card: this.featureSetupCard(guild, member.id, key) ?? undefined });
     switch (key) {
       case "checkins": {
         if (!on) {
           if (this.store.lifeUser(guild.id, member.id)) this.store.setLifeDigest(guild.id, member.id, "off");
-          return "🌅 **Morning & evening check-ins are off.** Your habits and history are kept. Tap 🌅 in the menu to bring them back.";
+          return off("🌅 Check-ins are off", "Your habits and history are kept. Tap 🌅 in the menu to bring them back.");
         }
         const u = this.store.lifeUser(guild.id, member.id);
         const hasHabits = [...this.store.lifeStates(guild.id, member.id).values()].some((s) => s.on);
         if (!u || !hasHabits) this.startLife(guild, member, "small");
         if (this.store.lifeUser(guild.id, member.id)?.digest !== "today" || !this.namedChannel(guild.id, "today")) this.store.setLifeDigest(guild.id, member.id, "dm");
-        return `🌅 **Check-ins are on**, starting small: 💧 water, 🏃 a tiny workout and 🧹 a home reset. I'll DM you at ${at(this.config.morningHour)} and ${at(this.config.eveningHour)}; tap what you did. Each new habit walks you through setting it up, and once they stick I'll offer one more each week. \`/life board\` shows them all.`;
+        return card("🌅 **Check-ins are on.** I sent you a DM to set them up.");
       }
       case "screen":
         this.screen.setTracking(guild.id, member.id, on);
-        return on
-          ? `📱 **Screen time is on.** Each evening at ${at(this.config.eveningHour)} I'll DM you for a screenshot of today's Screen Time, and read the numbers for you. Not sure where to find it? \`/screentime guide\` shows you, step by step. Only you see it.`
-          : "📱 **Screen time is off.** What you sent is kept. `/screentime forget` deletes it.";
+        return on ? card("📱 **Screen time is on.** I sent you a DM to set it up.") : off("📱 Screen time is off", "What you sent is kept. `/screentime forget` deletes it.");
       case "games": {
         this.games.setTracking(guild.id, member.id, on);
         if (on) this.resumeGames(guild, member.id);
-        const paused = this.presenceOn ? "" : "\n⚠️ The server owner still needs to turn on **Presence Intent** in the Discord Developer Portal before I can see games.";
-        return on ? `🎮 **Game time is on.** I note when Discord shows you playing and for how long. \`/games week\` shows your hours; you get a summary on Sundays. Only you see it.${paused}` : "🎮 **Game time is off.** What's saved is kept. `/games forget` deletes it.";
+        return on ? card("🎮 **Game time is on.** I sent you a DM to set it up.") : off("🎮 Game time is off", "What's saved is kept. `/games forget` deletes it.");
       }
       case "printout":
         this.setPrintAuto(guild.id, member.id, on ? "evening" : null);
-        return on ? `🖨️ **Daily printout is on.** Each evening at ${at(this.config.eveningHour)} I'll DM you a one-page PDF: your day and tomorrow on the front, news and puzzles on the back. Open it, Share → Print, double-sided.` : "🖨️ **Daily printout is off.** `/printout` still makes one any time.";
-      case "birthdays":
+        return on ? card("🖨️ **Daily printout is on.** I sent you a DM to set it up.") : off("🖨️ Daily printout is off", "`/printout` still makes one any time.");
+      case "birthdays": {
         if (!this.store.lifeUser(guild.id, member.id)) this.store.setLifeUser(guild.id, member.id, member.displayName, this.today());
         this.store.setSystemOn(guild.id, member.id, "birthday-reminders", on);
-        return on
-          ? '🎂 **Birthday reminders are on.** Tell me birthdays in plain words anywhere ("Mom\'s birthday is March 3") or with `/birthday`. I ping you a week early and on the day, with your gift ideas for them.'
-          : "🎂 **Birthday reminders are off.** The birthdays you saved are kept.";
+        if (!on) return off("🎂 Birthday reminders are off", "The birthdays you saved are kept.");
+        return { text: "🎂 **Birthday reminders are on.** I sent you a DM to add people.", card: this.birthdaySetup(guild.id, member.id) };
+      }
+      case "quizit":
+      case "quote": {
+        const subs = this.dailySubs(guild.id);
+        const mine = { ...(subs[member.id] ?? {}) };
+        if (on) mine[key] = mine[key] ?? (key === "quote" ? this.config.morningHour : 12);
+        else delete mine[key];
+        subs[member.id] = mine;
+        this.store.setState(`daily:${guild.id}`, JSON.stringify(subs));
+        const label = key === "quizit" ? "🧩 Quizit" : "💬 Quote of the day";
+        return on ? card(`${label} is on. I sent you a DM to set it up.`) : off(`${label} is off`, "Tap it in the menu again any time.");
+      }
       default:
-        return "I don't know that one.";
+        return { text: "I don't know that one." };
     }
   }
 
@@ -1712,26 +1736,338 @@ export class Dodo implements ConnectorBackend {
       .filter((e) => allowed.has(e.channel_id) && e.group_key && (e.group_key.toLowerCase().includes(key) || key.includes(e.group_key.toLowerCase())));
   }
 
-  /** A week before and on the day, with the gift ideas you saved. */
+  /**
+   * Birthday reminders by DM to whoever saved the birthday, on the days they picked (out of the box: the day
+   * before and the day itself). Gift ideas they saved come along. If their DMs are closed, the reminders channel.
+   */
   private async birthdayCheck(guild: Guild, today: string): Promise<void> {
-    const target = this.namedChannel(guild.id, "reminders", "today");
-    const ch = target ? this.client.channels.cache.get(target) : null;
-    if (!target || !ch?.isSendable()) return;
-    const allowed = this.audienceCanView(guild, target);
-    for (const { b, inDays } of upcomingBirthdays(this.store.birthdays(guild.id), today, 7)) {
-      if (inDays !== 0 && inDays !== 7) continue;
-      if (this.store.lifeUser(guild.id, b.added_by) && !this.store.lifeStates(guild.id, b.added_by).get("birthday-reminders")?.on) continue;
+    const all = this.store.birthdays(guild.id);
+    for (const { b, inDays } of upcomingBirthdays(all, today, 14)) {
+      const owner = b.added_by;
+      if (this.store.lifeUser(guild.id, owner) && !this.store.lifeStates(guild.id, owner).get("birthday-reminders")?.on) continue;
+      if (!this.birthdayLeads(guild.id, owner).includes(inDays)) continue;
       const key = `bday:${guild.id}:${b.key}:${today}`;
       if (this.store.getState(key)) continue;
       this.store.setState(key, "1");
-      const ideas = this.giftIdeasFor(guild.id, b.key, allowed).slice(0, 8);
-      const list = ideas.map((e) => `• [${e.title}](<${jumpLink(guild.id, e.channel_id, e.message_id)}>)`).join("\n");
-      const content =
-        inDays === 0
-          ? `🎂 <@${b.added_by}> Today is **${b.name}**'s birthday! Send some love.`
-          : `🎂 <@${b.added_by}> **${b.name}**'s birthday is in a week (${birthdayLabel(b)}).\n${list ? `Gift ideas you saved:\n${list}` : `No gift ideas saved for ${b.name} yet. Post one and I'll file it.`}`;
-      await ch.send({ content: content.slice(0, 1990), allowedMentions: { users: [b.added_by] } });
+      const member = await guild.members.fetch(owner).catch(() => null);
+      const allowed = member ? this.viewableBy(guild, member) : new Set<string>();
+      const ideas = inDays > 0 ? this.giftIdeasFor(guild.id, b.key, allowed).slice(0, 6) : [];
+      const embed = new EmbedBuilder()
+        .setColor(0xf47fff)
+        .setDescription(birthdayReminder(b.name, birthdayLabel(b), inDays))
+        .setFooter({ text: `Reminders: ${leadsLabel(this.birthdayLeads(guild.id, owner))}` });
+      if (ideas.length) embed.addFields({ name: "🎁 Gift ideas you saved", value: ideas.map((e) => `• [${e.title}](${jumpLink(guild.id, e.channel_id, e.message_id)})`).join("\n").slice(0, 1024) });
+      else if (inDays > 1) embed.addFields({ name: "🎁 Gift ideas", value: `None saved for ${b.name} yet. Post one anywhere ("gift idea for ${b.name}: …") and I'll file it.` });
+      const sent = member ? await member.send({ embeds: [embed] }).catch(() => null) : null;
+      if (sent) continue;
+      const target = this.namedChannel(guild.id, "reminders", "today");
+      const ch = target ? this.client.channels.cache.get(target) : null;
+      if (ch?.isSendable()) await ch.send({ content: `<@${owner}>`, embeds: [embed.setFields([])], allowedMentions: { users: [owner] } }).catch(() => {});
     }
+  }
+
+  private birthdayLeads(guildId: string, userId: string): number[] {
+    return parseLeads(this.store.getState(`bday-leads:${guildId}:${userId}`));
+  }
+
+  /** The people you added, soonest first. */
+  private myBirthdays(guildId: string, userId: string): PersonRow[] {
+    const today = this.today();
+    const mine = this.store.birthdays(guildId).filter((b) => b.added_by === userId);
+    return upcomingBirthdays(mine, today, 366)
+      .filter((x, k, arr) => arr.findIndex((y) => y.b.key === x.b.key) === k)
+      .map(({ b, inDays }) => ({ key: b.key, name: b.name, month: b.month, day: b.day, inDays }));
+  }
+
+  private birthdaySetup(guildId: string, userId: string, note?: string): Card {
+    return birthdayCard(guildId, this.myBirthdays(guildId, userId), this.birthdayLeads(guildId, userId), note);
+  }
+
+  // ───────────────────────── setup cards + daily DMs (quizit, quote) ─────────────────────────
+
+  /** Who gets a daily Quizit or quote, and at what hour: { userId: { quizit: 12, quote: 8 } }. */
+  private dailySubs(guildId: string): Record<string, Record<string, number>> {
+    const raw = this.store.getState(`daily:${guildId}`);
+    try {
+      return raw ? (JSON.parse(raw) as Record<string, Record<string, number>>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private featureSetupCard(guild: Guild, userId: string, key: string): Card | null {
+    const tz = this.config.timezone;
+    const at = (h: number) => discordTime(localTime(tz, this.today(), h, 0), "t");
+    const hour = this.dailySubs(guild.id)[userId]?.[key];
+    return featureCard(key, guild.id, {
+      morning: at(this.config.morningHour),
+      evening: at(this.config.eveningHour),
+      presenceOn: this.presenceOn,
+      printWhen: this.printAuto(guild.id)[userId],
+      dailyAt: hour !== undefined ? at(hour) : undefined,
+      ownWords: key === "quizit" ? this.savedWords(guild, userId).length : undefined,
+      quotes: key === "quote" ? this.savedQuotes(guild, userId).length : undefined,
+    });
+  }
+
+  private memberIn(guild: Guild, userId: string): GuildMember | null {
+    return guild.members.cache.get(userId) ?? null;
+  }
+
+  /** Words you saved in learning channels you can see, written like "laconic: using few words". */
+  private savedWords(guild: Guild, userId: string) {
+    const m = this.memberIn(guild, userId);
+    if (!m) return [];
+    const can = this.viewableBy(guild, m);
+    const entries = this.store.entriesIn(guild.id, "learning", 400).filter((e) => can.has(e.channel_id));
+    return wordsFromSaved(entries.flatMap((e) => [e.title, e.summary]));
+  }
+
+  /** Quotes saved in channels you can see. */
+  private savedQuotes(guild: Guild, userId: string) {
+    const m = this.memberIn(guild, userId);
+    if (!m) return [];
+    const can = this.viewableBy(guild, m);
+    return this.store
+      .entriesIn(guild.id, "quotes", 400)
+      .filter((e) => can.has(e.channel_id))
+      .map((e) => ({ id: e.message_id, text: this.store.message(e.message_id)?.content?.trim() || e.title, link: jumpLink(guild.id, e.channel_id, e.message_id) }))
+      .filter((q) => cleanQuote(q.text).length >= 8);
+  }
+
+  private recentList(key: string): string[] {
+    try {
+      return JSON.parse(this.store.getState(key) ?? "[]") as string[];
+    } catch {
+      return [];
+    }
+  }
+
+  private pushRecent(key: string, id: string): void {
+    this.store.setState(key, JSON.stringify([id, ...this.recentList(key).filter((x) => x !== id)].slice(0, 30)));
+  }
+
+  /** Today's quiz (a new one if today's isn't made yet). */
+  private quizFor(guild: Guild, userId: string, fresh = false): QuizState {
+    const key = `qz-cur:${guild.id}:${userId}`;
+    const day = this.today();
+    const saved = this.store.getState(key);
+    const cur = saved ? (JSON.parse(saved) as QuizState) : null;
+    if (cur && cur.day === day && !fresh) return cur;
+    const recentKey = `qz-recent:${guild.id}:${userId}`;
+    const w = pickWord(this.savedWords(guild, userId), this.recentList(recentKey), seedOf(`${userId}:${day}:${Date.now() % 997}`));
+    const q: QuizState = { word: w.word, definition: w.definition, example: w.example, mine: w.mine, day, tries: 0, hinted: false, done: "" };
+    this.store.setState(key, JSON.stringify(q));
+    this.pushRecent(recentKey, w.word.toLowerCase().replace(/[^a-z]/g, ""));
+    return q;
+  }
+
+  private async quoteFor(guild: Guild, userId: string) {
+    const recentKey = `qt-recent:${guild.id}:${userId}`;
+    const recent = this.recentList(recentKey);
+    const seed = seedOf(`${userId}:${this.today()}:${Date.now() % 997}`);
+    const mine = pickQuote(this.savedQuotes(guild, userId), recent, seed);
+    if (mine) {
+      this.pushRecent(recentKey, mine.id);
+      return quoteCard(guild.id, mine.text, await this.quoteTake(mine.text), mine.link);
+    }
+    const bank = pickQuote(QUOTE_BANK, recent, seed)!;
+    this.pushRecent(recentKey, bank.id);
+    return quoteCard(guild.id, bank.text, bank.take);
+  }
+
+  /** What a quote means, one way to use it today, and a question. One small AI call; a plain take if that fails. */
+  private async quoteTake(text: string): Promise<QuoteTake> {
+    try {
+      const raw = await this.brain.generate({
+        tier: "fast",
+        background: true,
+        system:
+          "You help someone actually use a quote they saved. Plain, warm, concrete. No clichés, no em dashes. meaning: one sentence on what it really says. today: one specific thing to do or notice today (under 30 words). question: one honest question to think about (under 18 words).",
+        input: `Quote: ${cleanQuote(text).slice(0, 600)}`,
+        json: { type: "object", properties: { meaning: { type: "string" }, today: { type: "string" }, question: { type: "string" } }, required: ["meaning", "today", "question"] },
+      });
+      const t = parseJson<QuoteTake>(raw);
+      return t.meaning && t.today && t.question ? t : PLAIN_TAKE;
+    } catch {
+      return PLAIN_TAKE;
+    }
+  }
+
+  /** Runs every minute: sends each person's Quizit and quote at the hour they picked, once a day. */
+  private async dailyTick(): Promise<void> {
+    const clock = localClock(this.config.timezone);
+    for (const guild of this.client.guilds.cache.values()) {
+      for (const [uid, picks] of Object.entries(this.dailySubs(guild.id))) {
+        for (const [key, hour] of Object.entries(picks)) {
+          if (hour !== clock.hour) continue;
+          const sentKey = `daily-sent:${guild.id}:${uid}:${key}`;
+          if (this.store.getState(sentKey) === clock.date) continue;
+          this.store.setState(sentKey, clock.date);
+          const member = await guild.members.fetch(uid).catch(() => null);
+          if (!member) continue;
+          const msg = key === "quizit" ? quizCard(guild.id, this.quizFor(guild, uid)) : await this.quoteFor(guild, uid);
+          await member.send(msg).catch((e) => log(`daily ${key} DM failed`, e));
+        }
+      }
+    }
+  }
+
+  private async onSetupInteraction(i: ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction): Promise<void> {
+    const parts = i.customId.split(":");
+    const kind = parts[1]!;
+    const guildId = kind === "bd" || kind === "qz" || kind === "qt" || kind === "ci" || kind === "gm" || kind === "pr" ? parts[3]! : parts[2]!;
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) return void i.reply({ content: "I can't find that server anymore.", ephemeral: true });
+    const uid = i.user.id;
+    const member = await guild.members.fetch(uid).catch(() => null);
+    if (!member) return void i.reply({ content: "You're not in that server anymore.", ephemeral: true });
+    const redraw = async (card: Card) => {
+      if (i.isMessageComponent() || (i.isModalSubmit() && i.isFromMessage())) return void (await i.update({ content: card.content ?? null, embeds: card.embeds, components: card.components }));
+      return void (await i.reply({ ...card, ephemeral: Boolean(i.guildId) }));
+    };
+
+    // ── birthdays ──
+    if (kind === "bd") {
+      const action = parts[2];
+      if (action === "add" && i.isButton()) {
+        const field = (id: string, label: string, ph: string, max: number) =>
+          new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(ph).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(max));
+        return void (await i.showModal(
+          new ModalBuilder().setCustomId(`su:bdadd:${guildId}`).setTitle("Add a birthday").addComponents(field("name", "Who?", "Mom", 60), field("date", "Their birthday", "March 3  or  3/3", 30)),
+        ));
+      }
+      if (action === "when") return void (await i.reply({ content: "⏰ **When should I remind you?** Pick as many as you like.", components: [leadsMenu(guildId, this.birthdayLeads(guildId, uid))], ephemeral: Boolean(i.guildId) }));
+      if (action === "rm") {
+        const people = this.myBirthdays(guildId, uid);
+        if (!people.length) return void (await i.reply({ content: "Nobody to remove yet.", ephemeral: true }));
+        return void (await i.reply({ content: "🗑️ **Remove who?**", components: [removeMenu(guildId, people)], ephemeral: Boolean(i.guildId) }));
+      }
+      if (action === "done" && i.isButton()) {
+        const n = this.myBirthdays(guildId, uid).length;
+        const card = this.birthdaySetup(guildId, uid, n ? `✅ **All set.** ${n} ${n === 1 ? "person" : "people"}. I'll take it from here.` : undefined);
+        return void (await i.update({ embeds: card.embeds, components: n ? [] : card.components }));
+      }
+    }
+    if (kind === "bdadd" && i.isModalSubmit()) {
+      const name = i.fields.getTextInputValue("name").trim().slice(0, 60);
+      const when = parseBirthday(i.fields.getTextInputValue("date"));
+      if (!name || !when) return void (await i.reply({ content: "I couldn't read that date. Try **March 3** or **3/3**, then tap ➕ again.", ephemeral: true }));
+      this.store.setBirthday(guildId, name, when.month, when.day, uid, null);
+      return redraw(this.birthdaySetup(guildId, uid, `✅ Added **${name}** · ${birthdayLabel(when)}. Add another, or tap **Done**.`));
+    }
+    if (kind === "bdlead" && i.isStringSelectMenu()) {
+      const leads = parseLeads(JSON.stringify(i.values.map(Number)));
+      this.store.setState(`bday-leads:${guildId}:${uid}`, JSON.stringify(leads));
+      return void (await i.update({ content: `✅ I'll remind you **${leadsLabel(leads)}**. Your birthday card above shows it next time it's opened.`, components: [] }));
+    }
+    if (kind === "bdrm" && i.isStringSelectMenu()) {
+      const gone = this.myBirthdays(guildId, uid).filter((p) => i.values.includes(p.key));
+      for (const p of gone) this.store.deleteBirthday(guildId, p.key);
+      return void (await i.update({ content: `🗑️ Removed ${gone.map((p) => `**${p.name}**`).join(", ") || "nobody"}.`, components: [] }));
+    }
+
+    // ── turning a feature off from its card ──
+    if (kind === "off" && i.isButton()) {
+      const key = parts[3]!;
+      const item = this.routines.menuItems(guildId).find((it) => it.key === `f:${key}`);
+      if (!item) return void (await i.reply({ content: "That's gone.", ephemeral: true }));
+      await i.update({ components: [] });
+      await this.routines.setItem(guild, member, item, false, "button");
+      return;
+    }
+
+    // ── daily time (quizit / quote) ──
+    if (kind === "time" && i.isButton()) {
+      const key = parts[3]!;
+      return void (await i.reply({ content: "⏰ **What time works?**", components: [hourMenu(guildId, key, this.dailySubs(guildId)[uid]?.[key] ?? 12)], ephemeral: Boolean(i.guildId) }));
+    }
+    if (kind === "hour" && i.isStringSelectMenu()) {
+      const key = parts[3]!;
+      const h = Number(i.values[0]);
+      if (!DAILY_HOURS.includes(h)) return void (await i.reply({ content: "Pick one from the list.", ephemeral: true }));
+      const subs = this.dailySubs(guildId);
+      subs[uid] = { ...(subs[uid] ?? {}), [key]: h };
+      this.store.setState(`daily:${guildId}`, JSON.stringify(subs));
+      return void (await i.update({ content: `✅ Every day at **${hourLabel(h)}** from now on.`, components: [] }));
+    }
+
+    // ── quizit ──
+    if (kind === "qz") {
+      const action = parts[2];
+      if (action === "now") return void (await i.reply({ ...quizCard(guildId, this.quizFor(guild, uid)), ephemeral: Boolean(i.guildId) }));
+      const q = this.quizFor(guild, uid);
+      const save = (next: QuizState) => this.store.setState(`qz-cur:${guildId}:${uid}`, JSON.stringify(next));
+      if (q.done) return redraw(quizCard(guildId, q, "That one's done. A new word comes tomorrow."));
+      if (action === "hint") {
+        const next = { ...q, hinted: true };
+        save(next);
+        return redraw(quizCard(guildId, next));
+      }
+      if (action === "show") {
+        const next: QuizState = { ...q, done: "shown" };
+        save(next);
+        return redraw(quizCard(guildId, next, "No worries. I'll bring this one back another day."));
+      }
+      if (action === "ans" && i.isButton()) {
+        return void (await i.showModal(
+          new ModalBuilder()
+            .setCustomId(`su:qzans:${guildId}`)
+            .setTitle("What's the word?")
+            .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("guess").setLabel(q.definition.slice(0, 45)).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(40))),
+        ));
+      }
+    }
+    if (kind === "qzans" && i.isModalSubmit()) {
+      const q = this.quizFor(guild, uid);
+      const { q: next, note } = answerQuiz(q, i.fields.getTextInputValue("guess"));
+      this.store.setState(`qz-cur:${guildId}:${uid}`, JSON.stringify(next));
+      if (next.done === "shown") this.store.setState(`qz-recent:${guildId}:${uid}`, JSON.stringify(this.recentList(`qz-recent:${guildId}:${uid}`).filter((w) => w !== q.word.toLowerCase())));
+      return redraw(quizCard(guildId, next, note));
+    }
+
+    // ── quote ──
+    if (kind === "qt" && parts[2] === "now") {
+      if (i.isMessageComponent()) await i.deferReply({ ephemeral: Boolean(i.guildId) });
+      const card = await this.quoteFor(guild, uid);
+      return void (await i.editReply(card));
+    }
+
+    // ── the other setup cards' buttons ──
+    if (kind === "ci") {
+      if (parts[2] === "board") return void (await i.reply({ embeds: [this.boardEmbed(guildId, uid)], ephemeral: Boolean(i.guildId) }));
+      if (parts[2] === "now") {
+        await i.reply({ content: "📬 Here's one.", ephemeral: Boolean(i.guildId) });
+        const clock = localClock(this.config.timezone);
+        await this.postDigest(guild, uid, clock.hour >= this.config.eveningHour - 3 ? "evening" : "morning", clock.date);
+        return;
+      }
+    }
+    if (kind === "gm") {
+      if (parts[2] === "week") {
+        const since = Date.now() - 7 * 86_400_000;
+        const sessions = this.games.sessions(guildId, uid, since, Date.now());
+        const text = sessions.length ? gameSummary(sessions, this.config.timezone, "Your week") : "🎮 Nothing yet this week. Play something with Discord open and I'll notice.";
+        return void (await i.reply({ content: text.slice(0, 1990), ephemeral: Boolean(i.guildId) }));
+      }
+      if (parts[2] === "limit") {
+        this.games.setLimit(guildId, uid, 120);
+        return void (await i.reply({ content: "⏱️ I'll DM you once you've played one game for 2 hours. `/guide` can change it.", ephemeral: Boolean(i.guildId) }));
+      }
+    }
+    if (kind === "pr") {
+      if (parts[2] === "now") {
+        await i.deferReply({ ephemeral: Boolean(i.guildId) });
+        const { file, pages } = await this.printout(guild, uid, this.today(), false);
+        return void (await i.editReply({ content: printNote(pages), files: [file] }));
+      }
+      if (parts[2] === "morning" || parts[2] === "evening") {
+        this.setPrintAuto(guildId, uid, parts[2]);
+        const card = this.featureSetupCard(guild, uid, "printout");
+        if (card) return redraw(card);
+      }
+    }
+    return void (await i.reply({ content: "That button is out of date. Tap it in the menu again.", ephemeral: true }));
   }
 
   // ───────────────────────── gardener ─────────────────────────
