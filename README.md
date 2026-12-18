@@ -9,11 +9,11 @@ Post anything (a thought, an Instagram reel, a YouTube link, a quote, a gift ide
 - **remembers everything** and answers questions with jump links to the original messages
 - **plans with you**: reminders, Google Calendar, and a weekly review every Sunday with charts
 - **organizes your life into 7 areas**: Body, Heart, Mind, People, Work, Money, Home. Your server is sorted to match, quiet channels are archived, and a monthly gardener keeps it tidy. Always previewed, always undoable.
-- **runs 52 life systems with you**: a morning and evening check-in with tap-to-check habits, one-time setups 2 at a time, weekly, monthly and yearly routines on their day, streaks, and a Sunday scorecard
+- **runs 52 life systems with you**: a morning and evening check-in with tap-to-check habits, one-time setups 2 at a time, weekly, monthly and yearly routines on their day, and a weekly recap
 - **sees your photos and numbers**: skin selfies, screenshots, "slept 7h" become searchable and chartable
 - **tracks your game time**: opt in with `/games on` and Dodo logs when you play what, with a weekly summary only you see
 - **tracks your screen time**: send a screenshot of Screen Time (iPhone) or Digital Wellbeing (Android) and Dodo logs your total and top apps; `/screentime on` shows you exactly where to tap
-- **shows your day in one view**: `/timeline` lines up habits, saves, reminders, calendar, games and screen time, and Sunday brings a private "Your week" DM
+- **shows your day in one view**: `/timeline` lines up habits, saves, reminders, calendar, games and screen time, and every Sunday a weekly recap lands in #weekly-recap: your weight line and other trends, habits, screen time, games, what went well and what slipped (no streaks)
 - **prints your day**: `/printout` makes a one-sheet, double-sided PDF with your day, the week's big news, a sudoku, a word search made from your day, and more
 - **explains itself**: a #welcome-to-dodo guide with a living FAQ, `/guide`, a walkthrough that sets up each feature with you as you go, `/help` in plain words, and dates and times on everything it saves
 - **works from the Gemini app**: "what did I save about retinol?" or "save this chat to my Discord"
@@ -29,7 +29,7 @@ Built for a small household server (you, your partner, a couple of friends), wit
 - "remind me to call grandma Sunday 5pm" → ⏰, pinged Sunday with Done / +1 hour / Tomorrow.
 - "what was that retinol thing?" in **#ask** → a short answer with links to the original messages.
 - "skin 6/10" → 📈, and a trend chart lands in the Sunday review.
-- 8:00 → "☀️ Morning, Sam": 💧 Water · 🏃 Workout · 🛡️ Focus. Tap what you did. Sunday's review: "🔥 Hydration 12d".
+- 8:00 → "☀️ Morning, Sam": 💧 Water · 🏃 Workout · 🛡️ Focus. Tap what you did. Sunday's recap: "✅ Solid: 💧 Hydration (7/7)".
 - "Mom's birthday is March 3" → a ping on Feb 24 with the gift ideas you saved for her.
 - In the Gemini app: "save a summary of this chat to my Discord" → it shows up in #inbox, already sorted.
 

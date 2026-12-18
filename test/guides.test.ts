@@ -240,3 +240,24 @@ test("one new system is suggested a week at a time, once current habits stick", 
   const ids = view.components.flatMap((r) => (r.toJSON().components as { custom_id?: string }[]).map((b) => b.custom_id));
   assert.ok(ids.includes(`life:add:${UID}:birthday-reminders`) && ids.includes(`life:no:${UID}`));
 });
+
+test("time-only setup forms get a one-tap time menu next to the form", async () => {
+  const { TIME_PICKS } = await import("../src/life/guides.js");
+  for (const [ask, picks] of Object.entries(TIME_PICKS)) {
+    assert.ok(picks!.length >= 2 && picks!.length <= 25, ask);
+    for (const p of picks!) assert.match(p, /^\d{2}:\d{2}$/);
+  }
+  let found = 0;
+  for (const s of SYSTEMS) {
+    for (const c of [null, ...(guideFor(s).steps.at(-1)?.choose?.map((o) => o.id) ?? [])]) {
+      const path = guidePath(guideFor(s), c);
+      path.forEach((st, k) => {
+        if (!st.ask || !TIME_PICKS[st.ask]) return;
+        const json = renderWalkthrough(s, UID, k, c).components.map((r) => r.toJSON() as { components: { type: number; custom_id?: string }[] });
+        assert.ok(json.some((r) => r.components.some((x) => x.type === 3 && x.custom_id?.startsWith("life:ts:"))), `${s.name} step ${k + 1}`);
+        found++;
+      });
+    }
+  }
+  assert.ok(found >= 3, "bedtime, focus time and a daily reminder all have one");
+});

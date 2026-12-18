@@ -37,7 +37,7 @@ export const commandData = [
   new SlashCommandBuilder()
     .setName("life")
     .setDescription("Your 52 life systems")
-    .addSubcommand((s) => s.setName("board").setDescription("All your systems by life area, with streaks"))
+    .addSubcommand((s) => s.setName("board").setDescription("All your systems by life area, with this week's check-offs"))
     .addSubcommand((s) =>
       s
         .setName("start")
@@ -154,6 +154,7 @@ export const commandData = [
           { name: "phone screen time", value: "screen" },
           { name: "Google Calendar", value: "calendar" },
           { name: "your day on one page", value: "day" },
+          { name: "your weekly recap", value: "recap" },
           { name: "who sees what", value: "privacy" },
           { name: "tidy up the server", value: "server" },
         ),
@@ -229,7 +230,7 @@ export const commandData = [
         .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true))
         .addStringOption((o) => o.setName("at").setDescription("e.g. 7:30am").setRequired(true)),
     )
-    .addSubcommand((s) => s.setName("list").setDescription("Your check-ins, when I ask, and your streaks"))
+    .addSubcommand((s) => s.setName("list").setDescription("Your check-ins, when I ask, and how many days this week"))
     .addSubcommand((s) =>
       s
         .setName("history")
@@ -249,6 +250,22 @@ export const commandData = [
     .setDescription("Post or refresh the pick-your-routines menu (and its roles) in the welcome channel")
     .addBooleanOption((o) => o.setName("repost").setDescription("Delete and post it again at the bottom"))
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles),
+  new SlashCommandBuilder()
+    .setName("recap")
+    .setDescription("Your weekly recap: trends, habits, what went well and what slipped")
+    .addSubcommand((s) => s.setName("now").setDescription("Post your recap for the last 7 days in #weekly-recap now"))
+    .addSubcommand((s) =>
+      s
+        .setName("share")
+        .setDescription("Include screen time, game time and DM-only check-ins even when others can see the channel")
+        .addStringOption((o) => o.setName("include").setDescription("on or off").setRequired(true).addChoices({ name: "on", value: "on" }, { name: "off", value: "off" })),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("channel")
+        .setDescription("Post everyone's weekly recap in a different channel")
+        .addChannelOption((o) => o.setName("channel").setDescription("Where recaps go").setRequired(true).addChannelTypes(ChannelType.GuildText)),
+    ),
   new SlashCommandBuilder()
     .setName("timeline")
     .setDescription("Your day in one view: habits, saves, reminders, games, screen time")

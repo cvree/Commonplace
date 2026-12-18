@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AREAS, COLLECTIONS } from "../src/collections.js";
 import { SYSTEMS, findSystem, playbook } from "../src/life/systems.js";
-import { addDays, digestFor, isDue, periodStart, scorecard, setupQueue, streak, weekdayOf, type UserSystemState } from "../src/life/schedule.js";
+import { addDays, digestFor, isDue, periodStart, doneThisWeek, scorecard, setupQueue, weekdayOf, type UserSystemState } from "../src/life/schedule.js";
 import { parseBirthday, renderDigest, upcomingBirthdays, packingList, type DigestRecord } from "../src/life/ui.js";
 import { nextRepeat } from "../src/time.js";
 import { planFor, type TriageItem } from "../src/triage.js";
@@ -116,24 +116,20 @@ test("a check-in fits Discord: at most 5 rows of buttons, short ids", () => {
   assert.ok(view.content.length <= 2000);
 });
 
-test("streaks count back from today, and today not done yet doesn't break them", () => {
-  const s = sys("hydration");
-  const days = new Set(["2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"]);
-  assert.equal(streak(s, days, "2026-12-14"), 4);
-  days.add("2026-12-14");
-  assert.equal(streak(s, days, "2026-12-14"), 5);
-  assert.equal(streak(s, new Set(["2026-12-10"]), "2026-12-14"), 0);
-  const w = sys("friday-highlights");
-  assert.equal(streak(w, new Set(["2026-11-27", "2026-12-04", "2026-12-11"]), "2026-12-14"), 3);
+test("this week's check-offs count the last 7 days only, no streaks", () => {
+  const days = new Set(["2026-12-01", "2026-12-08", "2026-12-10", "2026-12-12", "2026-12-14"]);
+  assert.equal(doneThisWeek(days, "2026-12-14"), 4);
+  assert.equal(doneThisWeek(new Set(), "2026-12-14"), 0);
 });
 
-test("the Sunday scorecard shows what's running, streaks, what's slipping, and the next setup", () => {
+test("the Sunday scorecard shows what's running, what's solid, what's slipping, and the next setup (no streaks)", () => {
   const states = all();
   states.set("password-manager", { on: true, lastHandled: "2026-12-01" });
   const logs = Array.from({ length: 7 }, (_, i) => ({ system_id: "hydration", day: addDays("2026-12-14", -i), result: "done" as const }));
   const lines = scorecard("Sam", states, logs, "2026-12-14");
   assert.match(lines[0]!, /^\*\*Sam\*\*: \d+\/52 systems running · 7 check-offs this week$/);
-  assert.match(lines.join("\n"), /🔥 💧 Hydration Autopilot 7d/);
+  assert.match(lines.join("\n"), /✅ Solid: 💧 Hydration Autopilot \(7\/7\)/);
+  assert.doesNotMatch(lines.join("\n"), /🔥|streak/i);
   assert.match(lines.join("\n"), /🪫 Slipping: /);
   assert.match(lines.join("\n"), /➡️ Next setup: 🎂 Birthday Reminders/);
   assert.deepEqual(scorecard("Nobody", all(false), [], "2026-12-14"), []);

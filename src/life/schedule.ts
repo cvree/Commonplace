@@ -147,21 +147,10 @@ export function digestFor(slot: Slot, states: Map<string, UserSystemState>, toda
   return { habits, due, setup: setupQueue(states, setUp).slice(0, setupsPerDay) };
 }
 
-/** Consecutive days (daily) or weeks (weekly) done, counting back from today. Today not done yet doesn't break it. */
-export function streak(s: LifeSystem, doneDays: Set<string>, today: string): number {
-  if (s.cadence !== "daily" && s.cadence !== "weekly") return 0;
-  const step = s.cadence === "daily" ? 1 : 7;
-  let start = periodStart(s, today)!;
-  const doneIn = (from: string) => {
-    for (let i = 0; i < step; i++) if (doneDays.has(addDays(from, i))) return true;
-    return false;
-  };
-  if (!doneIn(start)) start = addDays(start, -step); // the current round isn't over yet
+/** Days a daily system was done in the last 7 (today included). */
+export function doneThisWeek(doneDays: Set<string>, today: string): number {
   let n = 0;
-  while (doneIn(start) && n < 1000) {
-    n++;
-    start = addDays(start, -step);
-  }
+  for (let k = 0; k < 7; k++) if (doneDays.has(addDays(today, -k))) n++;
   return n;
 }
 
@@ -178,25 +167,20 @@ export function scorecard(name: string, states: Map<string, UserSystemState>, lo
   const weekAgo = addDays(today, -6);
   const thisWeek = logs.filter((l) => l.result === "done" && l.day >= weekAgo && l.day <= today);
   const setUp = on.filter((s) => !startsWithSetup(s) || states.get(s.id)?.lastHandled).length;
-  const doneBy = new Map<string, Set<string>>();
-  for (const l of logs) if (l.result === "done") doneBy.set(l.system_id, (doneBy.get(l.system_id) ?? new Set()).add(l.day));
-
-  const streaks = on
-    .map((s) => ({ s, n: streak(s, doneBy.get(s.id) ?? new Set(), today) }))
-    .filter((x) => x.n >= 3)
+  const daily = on.filter((s) => s.cadence === "daily").map((s) => ({ s, n: new Set(thisWeek.filter((l) => l.system_id === s.id).map((l) => l.day)).size }));
+  const solid = daily
+    .filter((x) => x.n >= 5)
     .sort((a, b) => b.n - a.n)
     .slice(0, 3)
-    .map((x) => `${x.s.emoji} ${x.s.name} ${x.n}${x.s.cadence === "daily" ? "d" : "w"}`);
-  const slipping = on
-    .filter((s) => s.cadence === "daily")
-    .map((s) => ({ s, n: thisWeek.filter((l) => l.system_id === s.id).length }))
+    .map((x) => `${x.s.emoji} ${x.s.name} (${x.n}/7)`);
+  const slipping = daily
     .filter((x) => x.n < 3)
     .sort((a, b) => a.n - b.n)
     .slice(0, 2)
     .map((x) => `${x.s.name} (${x.n}/7)`);
 
   const lines = [`**${name}**: ${setUp}/${on.length} systems running · ${thisWeek.length} check-offs this week`];
-  if (streaks.length) lines.push(`🔥 ${streaks.join(" · ")}`);
+  if (solid.length) lines.push(`✅ Solid: ${solid.join(", ")}`);
   if (slipping.length) lines.push(`🪫 Slipping: ${slipping.join(", ")}`);
   const next = setupQueue(states)[0];
   if (next) lines.push(`➡️ Next setup: ${next.emoji} ${next.name}`);

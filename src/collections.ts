@@ -121,7 +121,7 @@ export function collectionForChannel(name: string): string | null {
 }
 
 /** Channels the bot itself uses, which always live in HQ. */
-export const HQ_CHANNELS = ["welcome-to-dodo", "inbox", "today", "ask", "reminders", "weekly-review", "reviews", "bot-log"];
+export const HQ_CHANNELS = ["welcome-to-dodo", "inbox", "today", "ask", "reminders", "weekly-review", "weekly-recap", "reviews", "bot-log"];
 
 /** Channels that sound private start in "save" mode: kept and searchable, never sent to the AI. */
 export function defaultModeFor(name: string): ChannelMode {

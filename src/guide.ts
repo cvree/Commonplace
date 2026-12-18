@@ -15,7 +15,7 @@ import { localTime, parseTime } from "./life/guides.js";
 import { localClock } from "./time.js";
 import { screenGuide, type Device } from "./screentime.js";
 
-export const CHAPTERS = ["hello", "save", "ask", "remind", "more", "checkins", "birthdays", "games", "screen", "calendar", "day", "privacy", "server", "done"] as const;
+export const CHAPTERS = ["hello", "save", "ask", "remind", "more", "checkins", "birthdays", "games", "screen", "calendar", "day", "recap", "privacy", "server", "done"] as const;
 export type ChapterId = (typeof CHAPTERS)[number];
 
 export const CHAPTER_TITLE: Record<ChapterId, string> = {
@@ -30,6 +30,7 @@ export const CHAPTER_TITLE: Record<ChapterId, string> = {
   screen: "Phone screen time",
   calendar: "Google Calendar",
   day: "Your day on one page",
+  recap: "Your weekly recap",
   privacy: "Who sees what",
   server: "Tidy up the server",
   done: "All done",
@@ -47,6 +48,7 @@ const CHAPTER_EMOJI: Record<ChapterId, string> = {
   screen: "📱",
   calendar: "📅",
   day: "🗓️",
+  recap: "📆",
   privacy: "🔒",
   server: "🧹",
   done: "🎉",
@@ -83,6 +85,11 @@ export interface GuideContext {
   calendarOn: boolean;
   printAuto: "evening" | "morning" | null;
   welcomeMade: boolean;
+  /** Said yes to screen time, games and DM-only check-ins in the recap even when others can see the channel. */
+  recapShare?: boolean;
+  /** Recap day and hour, e.g. Sunday at 18:00. */
+  recapDay?: number;
+  recapHour?: number;
 }
 
 /** Where the person is in the guide. Kept per person per server. */
@@ -291,7 +298,7 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
       if (!ctx.lifeOn || ctx.habitsOn === 0) {
         body = [
           "I can run small daily habits with you: water, a workout, focus time, a weekly reset, and more (52 in all).",
-          `A check-in arrives at **${ctx.morningHour}:00** and **${ctx.eveningHour}:00** with buttons to tick off what you did. Streaks show up on Sunday.`,
+          `A check-in arrives at **${ctx.morningHour}:00** and **${ctx.eveningHour}:00** with buttons to tick off what you did. Your week shows up in the Sunday recap.`,
           "",
           "**My tip:** start with 3. Once they stick I'll suggest one more each week. Every new habit comes with a step-by-step setup.",
           "",
@@ -312,7 +319,7 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
           "**Where should check-ins go?** Pick one below.",
           ctx.nextSetup
             ? `\n**Next:** ${ctx.nextSetup.emoji} **${ctx.nextSetup.name}** isn't set up yet. Tap **Set it up** and I'll walk you through it, one step at a time.`
-            : "\nAll your habits are set up. `/life board` shows them all with streaks.",
+            : "\nAll your habits are set up. `/life board` shows them all.",
         ];
         const w = ctx.checkinsWhere ?? "today";
         actions.push(
@@ -340,7 +347,7 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
 
     case "games": {
       body = [
-        "Want to see how long you play? I notice when Discord shows you playing a game and when you stop. `/games week` shows your hours and you get a weekly summary by DM.",
+        "Want to see how long you play? I notice when Discord shows you playing a game and when you stop. `/games week` shows your hours and they show up in your Sunday recap.",
         "**Only you ever see it.** Turn it off or delete it any time.",
       ];
       if (!ctx.presenceOn) body.push("", "_Heads up: the server owner still needs to turn on **Presence Intent** in the Discord Developer Portal before this starts counting. You can turn it on for yourself now._");
@@ -372,7 +379,17 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
           row(
             button(gid("scr", g, "iphone", 0), "iPhone steps", ButtonStyle.Secondary, "🍎"),
             button(gid("scr", g, "android", 0), "Android steps", ButtonStyle.Secondary, "🤖"),
-            button(gid("modal", g, "goal"), ctx.screenGoalMin ? "Change my goal" : "Set a daily goal", ButtonStyle.Primary, "🎯"),
+            button(gid("modal", g, "goal"), "Type a goal", ButtonStyle.Secondary, "✍️"),
+          ),
+        );
+        // One tap for the common goals; the form is still there for "2h 15m".
+        const goals = [60, 90, 120, 150, 180, 240, 300, 360];
+        actions.push(
+          new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+            new StringSelectMenuBuilder()
+              .setCustomId(gid("goalpick", g))
+              .setPlaceholder(ctx.screenGoalMin ? `🎯 Daily goal: ${hm(ctx.screenGoalMin)} (tap to change)` : "🎯 Pick a daily goal")
+              .addOptions([...goals.map((m) => ({ label: `${hm(m)} a day`, value: String(m), default: m === ctx.screenGoalMin })), { label: "No goal", value: "0", default: false }]),
           ),
         );
         actions.push(row(button(gid("do", g, "screen", "off"), "Stop the reminders", ButtonStyle.Secondary)));
@@ -417,6 +434,31 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
         button(gid("do", g, "print", v), label, (ctx.printAuto ?? "off") === v && (v !== "off" || ctx.printAuto === null) ? ButtonStyle.Success : ButtonStyle.Secondary, emoji);
       actions.push(row(button(gid("do", g, "timeline", "today"), "Show my day", ButtonStyle.Primary, "🗓️"), button(gid("do", g, "printnow", "today"), "Make a printout now", ButtonStyle.Secondary, "🖨️")));
       actions.push(row(pick("evening", "Every evening", "🌙"), pick("morning", "Every morning", "☀️"), pick("off", "No daily printout", "🚫")));
+      break;
+    }
+
+    case "recap": {
+      const day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][ctx.recapDay ?? 0];
+      const hour = ctx.recapHour ?? 18;
+      body = [
+        `**Every ${day} at ${hour % 12 || 12} ${hour < 12 ? "AM" : "PM"} I post your week in ${ch(ctx, "weekly-recap")}.** One post per person, no AI and no streaks:`,
+        "📈 **Trends:** your weight line from the first to the last weigh-in, averages, and last week to compare. Sleep, mood, water and the rest too.",
+        "🧭 **Habits:** what's solid this week.",
+        "📱🎮 **Screen time and game time**, with a chart.",
+        "✅ **What went well** and 🪫 **what slipped**, so next week has one clear fix.",
+        "",
+        "The channel is made the first time, visible only to the people it's for. If others can see it, your screen time, game time and check-ins you keep in DMs are left out unless you say yes below.",
+        "",
+        "**Try it:** tap **Post my recap now** to see this week's.",
+      ];
+      actions.push(
+        row(
+          button(gid("do", g, "recap", "now"), "Post my recap now", ButtonStyle.Primary, "📆"),
+          ctx.recapShare
+            ? button(gid("do", g, "recap", "private"), "Keep screen time & games out", ButtonStyle.Secondary, "🔒")
+            : button(gid("do", g, "recap", "share"), "Include screen time & games", ButtonStyle.Secondary, "📢"),
+        ),
+      );
       break;
     }
 

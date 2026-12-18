@@ -22,6 +22,7 @@ import {
   type PartialMessage,
   type SendableChannels,
   type StringSelectMenuInteraction,
+  type TextChannel,
   type MessageActionRowComponentBuilder,
 } from "discord.js";
 import type { Config } from "./config.js";
@@ -35,6 +36,8 @@ import { answerQuestion, jumpLink, searchQuery, splitByAudience } from "./answer
 import { renderList } from "./lists.js";
 import { askModal, billChecklist, guideFor, guidePath, listLines, localTime, nextDaily, nextMonthly, parseBills, parseBirthdayLines, parseTime, renderWalkthrough, timeLabel, type Ask } from "./life/guides.js";
 import { weeklyReview } from "./review.js";
+import { RECAP_CHANNEL, checkinLine, composeRecap, recapWindow, screenCallouts } from "./recap.js";
+import { perDay } from "./checkins.js";
 import {
   applyGarden,
   guessCollections,
@@ -817,7 +820,7 @@ export class Dodo implements ConnectorBackend {
       if (this.store.getState(key) === clock.date) continue;
       this.store.setState(key, clock.date);
       await this.postReview(guild);
-      await this.weeklyPersonal(guild).catch((e) => log("weekly personal summary error", e));
+      await this.weeklyRecap(guild).catch((e) => log("weekly recap error", e));
     }
   }
 
@@ -840,8 +843,8 @@ export class Dodo implements ConnectorBackend {
 
   private async onInteraction(i: Interaction): Promise<void> {
     if (i.isAutocomplete()) return i.commandName === "checkin" ? this.routines.onAutocomplete(i) : this.onAutocomplete(i);
-    if ((i.isButton() && i.customId.startsWith("ck:")) || (i.isModalSubmit() && i.customId.startsWith("ckm:"))) {
-      return (i.isButton() ? this.routines.onButton(i) : this.routines.onModal(i as ModalSubmitInteraction)).catch(async (err) => {
+    if (((i.isButton() || i.isStringSelectMenu()) && i.customId.startsWith("ck:")) || (i.isModalSubmit() && i.customId.startsWith("ckm:"))) {
+      return (i.isButton() ? this.routines.onButton(i) : i.isStringSelectMenu() ? this.routines.onSelect(i) : this.routines.onModal(i as ModalSubmitInteraction)).catch(async (err) => {
         log("check-in button error", err);
         if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
       });
@@ -898,6 +901,7 @@ export class Dodo implements ConnectorBackend {
       return;
     }
     if (i.isModalSubmit() && i.customId.startsWith("life:m:")) return this.onGuideModal(i);
+    if (i.isStringSelectMenu() && i.customId.startsWith("life:ts:")) return this.onGuideTimePick(i);
     if (!i.isChatInputCommand() || !i.guild) return;
     try {
       await this.runCommand(i);
@@ -1016,6 +1020,8 @@ export class Dodo implements ConnectorBackend {
         return this.runGamesCommand(i);
       case "screentime":
         return this.runScreenCommand(i);
+      case "recap":
+        return this.runRecapCommand(i);
       case "timeline": {
         await i.deferReply({ ephemeral: true });
         const day = i.options.getString("day") === "yesterday" ? addDays(this.today(), -1) : this.today();
@@ -1326,7 +1332,7 @@ export class Dodo implements ConnectorBackend {
       case "checkins": {
         if (!on) {
           if (this.store.lifeUser(guild.id, member.id)) this.store.setLifeDigest(guild.id, member.id, "off");
-          return "🌅 **Morning & evening check-ins are off.** Your habits and streaks are kept. Tap 🌅 in the menu to bring them back.";
+          return "🌅 **Morning & evening check-ins are off.** Your habits and history are kept. Tap 🌅 in the menu to bring them back.";
         }
         const u = this.store.lifeUser(guild.id, member.id);
         const hasHabits = [...this.store.lifeStates(guild.id, member.id).values()].some((s) => s.on);
@@ -1506,7 +1512,14 @@ export class Dodo implements ConnectorBackend {
     const choice = y && y !== "-" ? y : null;
     const st = s ? guidePath(guideFor(s), choice)[Number(x)] : undefined;
     if (!s || !guildId || !st?.ask || i.user.id !== uid) return void i.reply({ content: "That form has expired. Try `/life guide`.", ephemeral: true });
-    const note = this.saveGuideAnswer(st.ask, guildId, uid, i, s);
+    const get = (id: string) => {
+      try {
+        return i.fields.getTextInputValue(id) ?? "";
+      } catch {
+        return "";
+      }
+    };
+    const note = this.saveGuideAnswer(st.ask, guildId, uid, get, s, i.channelId);
     const next = Math.min(Number(x) + 1, guidePath(guideFor(s), choice).length - 1);
     // A form that didn't work stays on the same screen so they can try again.
     const step = note.startsWith("⚠️") ? Number(x) : next;
@@ -1516,18 +1529,29 @@ export class Dodo implements ConnectorBackend {
     else await i.reply({ ...view, ephemeral: true });
   }
 
-  private saveGuideAnswer(ask: Ask, guildId: string, uid: string, i: ModalSubmitInteraction, s: NonNullable<ReturnType<typeof system>>): string {
-    const get = (id: string) => {
-      try {
-        return i.fields.getTextInputValue(id) ?? "";
-      } catch {
-        return "";
-      }
-    };
+  /** A one-tap time from a walkthrough's time menu: saved like the form, then on to the next screen. */
+  private async onGuideTimePick(i: StringSelectMenuInteraction): Promise<void> {
+    const [, , uid, sid, x, y] = i.customId.split(":") as [string, string, string, string, string, string];
+    const s = system(sid);
+    const fromDigest = JSON.parse(this.store.getState(`digest:${i.message.id}`) ?? "null") as DigestRecord | null;
+    const guildId = i.guildId ?? fromDigest?.guild ?? this.store.getState(`guide-guild:${uid}`);
+    const choice = y && y !== "-" ? y : null;
+    const st = s ? guidePath(guideFor(s), choice)[Number(x)] : undefined;
+    if (!s || !guildId || !st?.ask || i.user.id !== uid) return void i.reply({ content: "That walkthrough has expired. Try `/life guide`.", ephemeral: true });
+    // "01:00" → "1:00am", so a bedtime of 1 AM isn't read as 1 PM.
+    const [h, m] = (i.values[0] ?? "").split(":").map(Number) as [number, number];
+    const picked = `${h % 12 || 12}:${String(m || 0).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
+    const note = this.saveGuideAnswer(st.ask, guildId, uid, (id) => (id === "time" ? picked : id === "days" ? "weekdays" : ""), s, i.channelId);
+    const step = note.startsWith("⚠️") ? Number(x) : Math.min(Number(x) + 1, guidePath(guideFor(s), choice).length - 1);
+    this.saveGuideProgress(guildId, uid, sid, step, choice);
+    await i.update(renderWalkthrough(s, uid, step, choice, { note, vars: this.guideVars(guildId, uid) }));
+  }
+
+  private saveGuideAnswer(ask: Ask, guildId: string, uid: string, get: (id: string) => string, s: NonNullable<ReturnType<typeof system>>, fromChannel: string | null): string {
     const tz = this.config.timezone;
     const now = Date.now();
     const today = this.today();
-    const channel = this.namedChannel(guildId, "reminders", "today") ?? i.channelId ?? "";
+    const channel = this.namedChannel(guildId, "reminders", "today") ?? fromChannel ?? "";
     // One reminder per walkthrough form; filling it in again replaces it.
     const remind = (text: string, dueAt: number, repeat: "daily" | "weekdays" | "monthly") => {
       const key = `guide-rem:${guildId}:${uid}:${ask}${ask === "remind-daily" ? `:${s.id}` : ""}`;
@@ -1652,7 +1676,7 @@ export class Dodo implements ConnectorBackend {
     if (sub === "checkins") {
       const where = i.options.getString("where", true) as "today" | "dm" | "off";
       this.store.setLifeDigest(guild.id, i.user.id, where);
-      const text = { today: "Check-ins will go in #today.", dm: "Check-ins will come by DM.", off: "Check-ins paused. Your systems and streaks are kept." }[where];
+      const text = { today: "Check-ins will go in #today.", dm: "Check-ins will come by DM.", off: "Check-ins paused. Your systems and history are kept." }[where];
       return void i.reply({ content: text, ephemeral: true });
     }
   }
@@ -2353,7 +2377,7 @@ export class Dodo implements ConnectorBackend {
         const member = guild.members.cache.get(o.user_id);
         await member?.send(`🎮 You've been playing **${o.game}** for ${duration(now - o.started_at)} (since ${whenLabel(o.started_at, this.config.timezone)}). Maybe a stretch and some water? 💧`).catch(() => {});
       }
-      // The weekly game summary is part of the Sunday "Your week" DM (weeklyPersonal).
+      // The weekly game summary is part of the Sunday recap in #weekly-recap (weeklyRecap).
     }
   }
 
@@ -2702,35 +2726,166 @@ export class Dodo implements ConnectorBackend {
     }
   }
 
-  /** Sunday: everyone's own week by DM (screen time, games, habits, saves). Private, no AI. */
-  private async weeklyPersonal(guild: Guild): Promise<void> {
-    const tz = this.config.timezone;
-    const today = this.today();
-    const ids = new Set([
-      ...this.store.lifeUsers(guild.id).map((u) => u.user_id),
-      ...this.screen.users(guild.id).map((u) => u.user_id),
-      ...this.games.players(guild.id).map((p) => p.user_id),
-      ...this.routines.users(guild.id),
-    ]);
-    for (const userId of ids) {
-      const member = guild.members.cache.get(userId);
-      if (!member) continue;
-      const week = await this.weekTotals(guild, userId, today);
-      const checkinText = this.routines.weekText(guild.id, userId, today);
-      const any = week.some((d) => d.totals.screenMin !== null || d.totals.gameMin || d.totals.habitsDone || d.totals.saves) || Boolean(checkinText);
-      if (!any) continue;
-      const from = addDays(today, -6);
-      const goal = this.screen.user(guild.id, userId)?.goal_min ?? 0;
-      const screenText = screenSummary(this.screen.days(guild.id, userId, from, today), this.screen.apps(guild.id, userId, from, today), "this week", this.screen.days(guild.id, userId, addDays(from, -7), addDays(from, -1)), goal);
-      const now = Date.now();
-      const gameText = this.games.isTracked(guild.id, userId) ? gameSummary(this.games.sessions(guild.id, userId, now - 7 * DAY, now), tz, "this week") : "";
-      const text = [`📆 **Your week**, ${dayLabel(from)} to ${dayLabel(today)}`, weekLines(week), checkinText, screenText, gameText, "_Only you see this. `/timeline` shows any day, `/printout` makes a page to print._"]
-        .filter(Boolean)
-        .join("\n\n");
-      const bars = week.map((d) => ({ label: dayLabel(d.day).split(",")[0]!, value: d.totals.screenMin ?? 0, extra: d.totals.gameMin || undefined }));
-      const files = bars.some((b) => b.value || b.extra) ? [new AttachmentBuilder(barChartPng(bars, "Your week", { goal: goal || undefined, legend: ["screen time", "games"] }), { name: "week.png" })] : [];
-      await member.send({ content: text.slice(0, 1990), files }).catch(() => {});
+  /** Everyone who has something for the weekly recap: habits, check-ins, screen time or game time. */
+  private recapPeople(guild: Guild): string[] {
+    return [
+      ...new Set([
+        ...this.store.lifeUsers(guild.id).map((u) => u.user_id),
+        ...this.screen.users(guild.id).map((u) => u.user_id),
+        ...this.games.players(guild.id).map((p) => p.user_id),
+        ...this.routines.users(guild.id),
+      ]),
+    ].filter((id) => guild.members.cache.has(id));
+  }
+
+  /**
+   * Where recaps go: the channel picked with `/recap channel`, a #weekly-recap that exists, or a new #weekly-recap
+   * next to #weekly-review (or #today). A new one is hidden from everyone except the people it's for.
+   */
+  private async recapChannel(guild: Guild, people: string[]): Promise<TextChannel | null> {
+    const key = `recap-chan:${guild.id}`;
+    const saved = this.store.getState(key);
+    const known = saved ? guild.channels.cache.get(saved) : undefined;
+    if (known?.type === ChannelType.GuildText) return known;
+    const byName = guild.channels.cache.find((c): c is TextChannel => c.type === ChannelType.GuildText && c.name === RECAP_CHANNEL);
+    if (byName) {
+      this.store.setState(key, byName.id);
+      return byName;
     }
+    const me = guild.members.me;
+    if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) return null;
+    const near = this.namedChannel(guild.id, "weekly-review", "today");
+    const parent = near ? (guild.channels.cache.get(near) as TextChannel | undefined)?.parentId : null;
+    const ch = await guild.channels.create({
+      name: RECAP_CHANNEL,
+      type: ChannelType.GuildText,
+      parent: parent ?? undefined,
+      topic: "📆 Every Sunday: your week in numbers. Weight and other trends, habits, screen time, games, what went well and what slipped.",
+      permissionOverwrites: [
+        { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+        { id: me.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks] },
+        ...people.map((id) => ({ id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory] })),
+      ],
+      reason: "Dodo: weekly recap",
+    });
+    // Dodo posts here but doesn't read it back into search: it's numbers about people.
+    this.store.upsertChannel(ch.id, guild.id, ch.name, "off");
+    this.store.setChannelMode(ch.id, "off");
+    this.store.setState(key, ch.id);
+    log(`Made #${ch.name} for weekly recaps in ${guild.name}`);
+    return ch;
+  }
+
+  /** Make sure someone who gets a recap can open the channel (only on a channel Dodo made, so yours stay as you set them). */
+  private async letIntoRecap(ch: TextChannel, userId: string): Promise<void> {
+    if (ch.name !== RECAP_CHANNEL || ch.permissionsFor(userId)?.has(PermissionFlagsBits.ViewChannel)) return;
+    await ch.permissionOverwrites.edit(userId, { ViewChannel: true, ReadMessageHistory: true }, { reason: "Dodo: weekly recap" }).catch(() => {});
+  }
+
+  /**
+   * One person's recap post. Screen time, game time and check-ins kept in DMs are only shown when they're the only
+   * person who can see the channel, or they said yes with `/recap share`.
+   */
+  private async recapFor(guild: Guild, userId: string, ch: TextChannel): Promise<{ content: string; files: AttachmentBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } | null> {
+    const member = guild.members.cache.get(userId);
+    if (!member) return null;
+    const today = this.today();
+    const { from, prevFrom, prevTo } = recapWindow(today);
+    const others = this.humans(guild).filter((m) => m.id !== userId && ch.permissionsFor(m)?.has(PermissionFlagsBits.ViewChannel)).length;
+    const shared = this.store.getState(`recap-share:${guild.id}:${userId}`);
+    const full = others === 0 || shared === "1";
+    const { weeks, hidden } = this.routines.recapWeeks(guild.id, userId, today, full);
+    const lines = weeks.map(checkinLine);
+
+    const habits = this.store.lifeUser(guild.id, userId)
+      ? scorecard("Habits", this.store.lifeStates(guild.id, userId), this.store.lifeLogs(guild.id, userId, addDays(today, -30)), today).map((l) => l.replace(/^\*\*Habits\*\*: /, ""))
+      : [];
+
+    let screen = "";
+    let games = "";
+    const good: string[] = [];
+    const slipped: string[] = [];
+    const left: string[] = [];
+    if (this.screen.user(guild.id, userId)) {
+      const days = this.screen.days(guild.id, userId, from, today);
+      const prev = this.screen.days(guild.id, userId, prevFrom, prevTo);
+      const goal = this.screen.user(guild.id, userId)?.goal_min ?? 0;
+      if (full) {
+        screen = screenSummary(days, this.screen.apps(guild.id, userId, from, today), "this week", prev, goal);
+        const c = screenCallouts(days, prev, goal);
+        if (c.good) good.push(c.good);
+        if (c.slipped) slipped.push(c.slipped);
+      } else if (days.length) left.push("screen time");
+    }
+    if (this.games.isTracked(guild.id, userId)) {
+      const now = Date.now();
+      const sessions = this.games.sessions(guild.id, userId, now - 7 * DAY, now);
+      if (full) games = gameSummary(sessions, this.config.timezone, "this week");
+      else if (sessions.length) left.push("game time");
+    }
+    if (hidden) left.push(`${hidden} check-in${hidden === 1 ? "" : "s"} you keep in DMs`);
+
+    const footer = left.length
+      ? `Others can see this channel, so I left out your ${left.join(", ")}. \`/recap share on\` adds them here.`
+      : "`/checkin history` charts any check-in. `/recap now` shows this any day.";
+    const content = composeRecap({ name: member.displayName, from, today, checkins: lines, habits, screen, games, extraGood: good, extraSlipped: slipped, footer });
+    if (!content) return null;
+
+    // A line chart for each number check-in with at least two points this week (weight first), up to three.
+    const files: AttachmentBuilder[] = [];
+    for (const w of weeks.filter((x) => x.tr.kind === "number" || x.tr.kind === "scale").slice(0, 3)) {
+      const pts = perDay(w.week).filter((l) => l.value !== null);
+      if (pts.length < 2) continue;
+      const unit = pts[pts.length - 1]!.unit || w.tr.unit;
+      const png = chartPng([{ label: `${w.tr.name}${unit && unit !== "/10" ? ` (${unit})` : ""}`, points: pts.map((l) => ({ at: l.taken_at ?? l.logged_at, value: l.value! })) }], `${w.tr.name}, this week`, this.config.timezone);
+      files.push(new AttachmentBuilder(png, { name: `${w.tr.id}-week.png` }));
+    }
+    if (full && screen) {
+      const week = await this.weekTotals(guild, userId, today);
+      const goal = this.screen.user(guild.id, userId)?.goal_min ?? 0;
+      const bars = week.map((d) => ({ label: dayLabel(d.day).split(",")[0]!, value: d.totals.screenMin ?? 0, extra: (games && d.totals.gameMin) || undefined }));
+      if (bars.some((b) => b.value || b.extra)) files.push(new AttachmentBuilder(barChartPng(bars, "Screen time this week", { goal: goal || undefined, legend: ["screen time", "games"] }), { name: "screen-week.png" }));
+    }
+    return { content, files, components: [] };
+  }
+
+  /** Sunday: everyone's week, one post each, in #weekly-recap. No AI, no streaks. */
+  private async weeklyRecap(guild: Guild): Promise<void> {
+    const people = this.recapPeople(guild);
+    if (!people.length) return;
+    const ch = await this.recapChannel(guild, people);
+    if (!ch) return void log(`No #${RECAP_CHANNEL} in ${guild.name} (I need Manage Channels to make it)`);
+    for (const userId of people) {
+      await this.letIntoRecap(ch, userId);
+      const post = await this.recapFor(guild, userId, ch).catch((e: unknown) => (log("recap error", e), null));
+      if (post) await ch.send({ ...post, content: `<@${userId}>\n${post.content}`.slice(0, 2000), allowedMentions: { users: [userId] } }).catch((e) => log("recap send error", e));
+    }
+  }
+
+  private async runRecapCommand(i: ChatInputCommandInteraction): Promise<void> {
+    const guild = i.guild!;
+    const sub = i.options.getSubcommand();
+    if (sub === "channel") {
+      const member = i.member as GuildMember;
+      if (!member.permissions.has(PermissionFlagsBits.ManageChannels)) return void i.reply({ content: "Only people who can manage channels can move the recap.", ephemeral: true });
+      const ch = i.options.getChannel("channel", true);
+      this.store.setState(`recap-chan:${guild.id}`, ch.id);
+      return void i.reply({ content: `📆 Weekly recaps will go in <#${ch.id}> every ${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][this.config.reviewDay]} at ${this.config.reviewHour}:00.`, ephemeral: true });
+    }
+    if (sub === "share") {
+      const on = i.options.getString("include", true) === "on";
+      this.store.setState(`recap-share:${guild.id}:${i.user.id}`, on ? "1" : "");
+      return void i.reply({ content: on ? "📆 Your recap will include screen time, game time and check-ins you keep in DMs, even when others can see the channel." : "📆 Screen time, game time and DM-only check-ins stay out of your recap when others can see the channel.", ephemeral: true });
+    }
+    // now: post this week's recap for you, in the recap channel, right away.
+    await i.deferReply({ ephemeral: true });
+    const ch = await this.recapChannel(guild, [i.user.id]);
+    if (!ch) return void i.editReply(`I couldn't find or make #${RECAP_CHANNEL} (I need Manage Channels).`);
+    await this.letIntoRecap(ch, i.user.id);
+    const post = await this.recapFor(guild, i.user.id, ch);
+    if (!post) return void i.editReply("Nothing to recap yet. Turn on a check-in or a habit (`/guide`), log for a few days, and try again.");
+    await ch.send({ ...post, content: `<@${i.user.id}>\n${post.content}`.slice(0, 2000), allowedMentions: { users: [i.user.id] } });
+    return void i.editReply(`📆 Posted your recap in <#${ch.id}>.`);
   }
 
   // ───────────────────────── welcome, tour, help ─────────────────────────
@@ -2877,6 +3032,9 @@ export class Dodo implements ConnectorBackend {
       calendarOn: Boolean(this.calendar && this.store.calendarFor(guild.id, member.id)),
       printAuto: auto === "morning" || auto === "evening" ? auto : null,
       welcomeMade: ids.has(WELCOME_CHANNEL),
+      recapShare: this.store.getState(`recap-share:${guild.id}:${member.id}`) === "1",
+      recapDay: this.config.reviewDay,
+      recapHour: this.config.reviewHour,
     };
   }
 
@@ -2929,6 +3087,11 @@ export class Dodo implements ConnectorBackend {
       if (i.isButton()) return void (await i.update(guideMenu(ctx(), p)));
       return;
     }
+    if (action === "goalpick" && i.isStringSelectMenu()) {
+      const min = Math.max(0, Math.min(16 * 60, Number(i.values[0]) || 0));
+      this.screen.setGoal(guild.id, member.id, min);
+      return void (await show("screen", min ? `🎯 Goal set: ${duration(min * 60_000)} a day. It shows as a line on your chart.` : "Goal cleared."));
+    }
     if (action === "pick" && i.isStringSelectMenu()) {
       const c = i.values[0];
       return void (await show(isChapter(c) ? c : p.at));
@@ -2976,6 +3139,26 @@ export class Dodo implements ConnectorBackend {
   ): Promise<void> {
     const uid = member.id;
     switch (what) {
+      case "recap": {
+        if (arg === "share" || arg === "private") {
+          this.store.setState(`recap-share:${guild.id}:${uid}`, arg === "share" ? "1" : "");
+          return show("recap", arg === "share" ? "📢 Your recap will include screen time, game time and DM-only check-ins." : "🔒 Screen time, game time and DM-only check-ins stay out when others can see the channel.");
+        }
+        await i.deferUpdate();
+        const ch = await this.recapChannel(guild, [uid]);
+        let note: string;
+        if (!ch) note = `⚠️ I couldn't find or make #${RECAP_CHANNEL} (I need Manage Channels).`;
+        else {
+          await this.letIntoRecap(ch, uid);
+          const post = await this.recapFor(guild, uid, ch);
+          if (post) await ch.send({ ...post, content: `<@${uid}>\n${post.content}`.slice(0, 2000), allowedMentions: { users: [uid] } });
+          note = post ? `📆 **Posted** in <#${ch.id}>. Take a look.` : "Nothing to recap yet. Turn on a check-in or habit, log for a few days, then try again.";
+        }
+        done("recap");
+        const p = { ...this.guideProgressFor(guild.id, uid), at: "recap" as ChapterId };
+        this.saveGuideProgressFor(guild.id, uid, p);
+        return void (await i.editReply(guideView("recap", this.guideContext(guild, member, Boolean(i.guild)), markDone(p, "recap"), note)));
+      }
       case "life": {
         const which = arg === "all" ? "all" : arg === "basic" ? "basic" : "small";
         const note = this.startLife(guild, member, which).replace(" Here's your first one.", " Your first check-in is posted.");
@@ -2988,7 +3171,7 @@ export class Dodo implements ConnectorBackend {
       case "where": {
         const where = arg === "dm" ? "dm" : arg === "off" ? "off" : "today";
         this.store.setLifeDigest(guild.id, uid, where);
-        return show("checkins", { today: "📌 Check-ins will go in #today.", dm: "✉️ Check-ins will come by DM.", off: "⏸️ Check-ins paused. Your habits and streaks are kept." }[where]);
+        return show("checkins", { today: "📌 Check-ins will go in #today.", dm: "✉️ Check-ins will come by DM.", off: "⏸️ Check-ins paused. Your habits and history are kept." }[where]);
       }
       case "habit": {
         const s = system(arg);

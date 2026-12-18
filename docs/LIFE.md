@@ -81,7 +81,7 @@ Each person taps **Start all 52** (or **Start with 12 basics** ⭐) on the card 
 - **Evening (21:00, `EVENING_HOUR`)**: evening habits (routine, sleep lock, tabs, home reset).
 - Tap a button when it's done (tap again to undo). **⏭️ Skip** a setup that isn't for you right now. **📖 How** shows the steps. **📋 My board** shows all 52.
 - Check-ins post in #today with a ping. `/life checkins` switches to DMs or pauses them.
-- **Sunday review** adds a scorecard for each person (systems running, check-offs this week, 🔥 streaks, what's slipping, the next setup) and birthdays in the next 30 days.
+- **Sunday review** adds a scorecard for each person (systems running, check-offs this week, what's solid, what's slipping, the next setup) and birthdays in the next 30 days.
 
 Some systems run themselves from what you post:
 - **Birthdays**: "Mom's birthday is March 3" (or `/birthday`) → a ping a week before with the gift ideas you saved for her, and another on the day. `/birthdays` lists them.
@@ -200,9 +200,24 @@ The welcome channel ends with **Pick your routines**, a menu like picking roles 
 
 Plus Dodo extras: 🌅 morning & evening habit check-ins, 📱 screen time, 🎮 game time, 🖨️ daily printout, 🎂 birthday reminders.
 
-- **Log before I ask and I won't message you that day.** Reply to me (`182.4 at 7:10am`), say it by name in a DM (`weight 182.4`), post it in the check-in's channel, or `/checkin log`. Each log shows the change since last time, a 7-day average and your streak.
-- The question has **Log it**, **In an hour** and **Skip today**. The welcome DM has **Change time**, **Keep it in DMs** (nothing posted in the channel) and **Stop**.
+- **Log before I ask and I won't message you that day.** Reply to me (`182.4 at 7:10am`), say it by name in a DM (`weight 182.4`), post it in the check-in's channel, or `/checkin log`. Each log shows the change since last time, and a 7-day average.
+- **One tap to answer.** The question comes with buttons: nine numbers around your last one for weight, sleep, water and your own number check-ins (182.4 → 181.6 … 183.2; the one you logged last is highlighted), 1 to 10 for mood, **Yes / Not today** for meds, and your last few workouts again for workout. Check-ins that ask when (weight, sleep, meds) follow with **Just now · 30 min ago · 1 hour ago · 2 hours ago · Other time**. **Type it**, **In an hour** and **Skip today** are always there. Your very first weigh-in is typed once, then it's buttons. The one-line journal stays typed on purpose.
+- The welcome DM has **Log now** (the same buttons), **Change time** (a menu of half-hour slots, or type one), **Keep it in DMs** (nothing posted in the channel) and **Stop**.
 - **Grows with you.** Once every check-in you have is logged 5 of the last 7 days, I DM you one more to add, at most once a week.
 - **➕ Make your own.** Tap ➕ and I DM you five questions (name, emoji, what to ask, what kind of answer, what time). It becomes a role in the menu that anyone here can pick. `/checkin remove` takes it out again.
 - **Channels go where you'd look.** A check-in's channel is made the first time someone turns it on: in its area's category, a category of yours whose name fits that area, or the category that already holds channels about it. An existing channel with the same name is used as is.
-- `/checkin list` shows yours, `/checkin history` charts one, `/checkin time` changes when I ask. The Sunday "Your week" DM gets a line for each. `/roles` (admins) posts the menu again or makes missing roles.
+- `/checkin list` shows yours, `/checkin history` charts one, `/checkin time` changes when I ask. Each gets a line in your Sunday recap in #weekly-recap. `/roles` (admins) posts the menu again or makes missing roles.
+
+## 📆 Weekly recap
+
+Every Sunday (the `REVIEW_DAY` / `REVIEW_HOUR` settings) Dodo posts one recap per person in **#weekly-recap**. No AI calls, and no streaks anywhere.
+
+- **📈 Trends:** each check-in's week. Weight shows first → last weigh-in, the change, this week's average against last week's, a sparkline and days logged, with a line chart attached. Sleep, water and your own number check-ins look the same; mood shows its average, low and high; meds shows yes days and missed days.
+- **🧭 Habits:** systems running, check-offs, what's solid (5+ of 7 days) and what's slipping.
+- **📱 Screen time and 🎮 game time**, with a bar chart.
+- **✅ Went well** and **🪫 What slipped:** check-ins logged 3 days or fewer, missed meds, habits under 3 of 7, screen time over your goal 3+ days or up 30+ minutes a day on last week.
+
+The channel is made the first time it's needed, next to #weekly-review, and only the people who get a recap can see it. If anyone else can see it, screen time, game time and check-ins you keep in DMs are left out of your post (it says so) unless you run `/recap share on`.
+
+`/recap now` posts yours any day. `/recap channel` (people who can manage channels) moves recaps somewhere else. `/guide` has a chapter for it.
+
