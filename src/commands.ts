@@ -200,6 +200,56 @@ export const commandData = [
     .addSubcommand((s) => s.setName("off").setDescription("Stop the evening reminders (keeps what's saved)"))
     .addSubcommand((s) => s.setName("forget").setDescription("Delete all your saved screen time")),
   new SlashCommandBuilder()
+    .setName("checkin")
+    .setDescription("Daily check-ins by DM: weight, sleep, water, mood, meds, or your own")
+    .addSubcommand((s) =>
+      s
+        .setName("log")
+        .setDescription("Log one now (then I won't ask today)")
+        .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true))
+        .addStringOption((o) => o.setName("value").setDescription("e.g. 182.4, yes, 7, or a few words (leave empty for a form)"))
+        .addStringOption((o) => o.setName("time").setDescription("When it happened, e.g. 7:10am (default: now)")),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("on")
+        .setDescription("Start a daily check-in (same as tapping it in the welcome menu)")
+        .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("off")
+        .setDescription("Stop a daily check-in (keeps what you logged)")
+        .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("time")
+        .setDescription("Change when I ask")
+        .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true))
+        .addStringOption((o) => o.setName("at").setDescription("e.g. 7:30am").setRequired(true)),
+    )
+    .addSubcommand((s) => s.setName("list").setDescription("Your check-ins, when I ask, and your streaks"))
+    .addSubcommand((s) =>
+      s
+        .setName("history")
+        .setDescription("Your log with a chart (only you see it)")
+        .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true))
+        .addIntegerOption((o) => o.setName("days").setDescription("How far back (default 30)").setMinValue(2).setMaxValue(365)),
+    )
+    .addSubcommand((s) => s.setName("new").setDescription("Make your own check-in: it becomes a role anyone can pick"))
+    .addSubcommand((s) =>
+      s
+        .setName("remove")
+        .setDescription("Remove a homemade check-in and its role (logs are kept)")
+        .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true)),
+    ),
+  new SlashCommandBuilder()
+    .setName("roles")
+    .setDescription("Post or refresh the pick-your-routines menu (and its roles) in the welcome channel")
+    .addBooleanOption((o) => o.setName("repost").setDescription("Delete and post it again at the bottom"))
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles),
+  new SlashCommandBuilder()
     .setName("timeline")
     .setDescription("Your day in one view: habits, saves, reminders, games, screen time")
     .addStringOption((o) => o.setName("day").setDescription("Which day (default today)").addChoices({ name: "today", value: "today" }, { name: "yesterday", value: "yesterday" })),

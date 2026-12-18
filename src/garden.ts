@@ -86,6 +86,53 @@ export interface GardenPlan {
   order: Section[];
   /** false: leave category and channel order as they are. */
   reorder?: boolean;
+  /** Categories you made that already hold one life area: they become that area's home, name and all. */
+  adopted?: Partial<Record<string, { id: string; name: string }>>;
+  /** Categories you made around something else (community, a game, a club): left exactly as they are. */
+  kept?: { id: string; name: string }[];
+}
+
+/** A section's category name in this plan: yours if it was adopted, otherwise Dodo's. */
+export function planCategoryName(p: Pick<GardenPlan, "adopted">, section: Section, members: Member[]): string {
+  return p.adopted?.[section]?.name ?? sectionCategoryName(section, members);
+}
+
+/**
+ * How the planner treats each category you made (not one of Dodo's), from where its channels would go:
+ * - most of them (60%+) belong to one life area → adopt it as that area's home (unless that area has a category already);
+ * - fewer than half belong anywhere (a community, a game, a club) → keep it exactly as it is;
+ * - otherwise → its channels are sorted like any other.
+ */
+export function judgeCategories(
+  channels: GChannel[],
+  categories: GCategory[],
+  members: Member[],
+  guesses?: Map<string, string>,
+): { adopted: Map<string, AreaKey>; kept: Set<string> } {
+  const adopted = new Map<string, AreaKey>();
+  const kept = new Set<string>();
+  const taken = new Set<string>(categories.map((c) => sectionOfCategory(c.name, members)).filter((x): x is Section => Boolean(x)));
+  // A catch-all ("Other", "Text Channels") isn't a choice anyone made about what goes together: sort it as usual.
+  const generic = /^(other|others|misc|miscellaneous|text ?channels?|channels|general|random|stuff|extra|extras|new|uncategori[sz]ed)$/;
+  const mine = categories
+    .filter((c) => !sectionOfCategory(c.name, members) && !generic.test(c.name.toLowerCase().replace(/[^a-z ]/g, "").trim()))
+    .sort((a, b) => a.position - b.position);
+  for (const cat of mine) {
+    const kids = channels.filter((c) => c.parentId === cat.id && (c.kind === "text" || c.kind === "forum") && !c.pinned && !c.privateTo);
+    if (kids.length < 2) continue;
+    const areas = kids.map((c) => placeChannel(c, cat.name, guesses?.get(c.id)).section);
+    const placed = areas.filter(Boolean).length;
+    const counts = new Map<AreaKey, number>();
+    for (const a of areas) if (a) counts.set(a, (counts.get(a) ?? 0) + 1);
+    const [top, n] = [...counts.entries()].sort((x, y) => y[1] - x[1])[0] ?? [null, 0];
+    if (top && n / kids.length >= 0.6 && !taken.has(top)) {
+      adopted.set(cat.id, top);
+      taken.add(top);
+    } else if (placed / kids.length < 0.5) {
+      kept.add(cat.id);
+    }
+  }
+  return { adopted, kept };
 }
 
 export interface GardenOptions {
@@ -141,10 +188,15 @@ export function planGarden(channels: GChannel[], categories: GCategory[], member
   const now = opts.now ?? Date.now();
   const quietMs = (opts.quietDays ?? 60) * DAY;
   const catName = new Map(categories.map((c) => [c.id, c.name]));
-  const catSection = new Map(categories.map((c) => [c.id, sectionOfCategory(c.name, members)]));
+  const catSection = new Map<string, Section | null>(categories.map((c) => [c.id, sectionOfCategory(c.name, members)]));
+  // Respect the categories people made: adopt the ones that already are a life area, keep the ones about something else.
+  const judged = judgeCategories(channels, categories, members, opts.guesses);
+  for (const [id, a] of judged.adopted) catSection.set(id, a);
 
   const plan: GardenPlan = { placements: [], moves: [], renames: [], creates: [], archives: [], unsure: [], removeCategories: [], order: [] };
-  const inExtra = (c: GChannel) => !!c.parentId && (catSection.get(c.parentId) ?? "").startsWith("extra:");
+  plan.adopted = Object.fromEntries([...judged.adopted].map(([id, a]) => [a, { id, name: catName.get(id)! }]));
+  plan.kept = [...judged.kept].map((id) => ({ id, name: catName.get(id)! }));
+  const inExtra = (c: GChannel) => !!c.parentId && ((catSection.get(c.parentId) ?? "").startsWith("extra:") || judged.kept.has(c.parentId));
   const movable = channels.filter((c) => (c.kind === "text" || c.kind === "forum") && !c.pinned && !inExtra(c));
 
   // 1. Place every channel.
@@ -274,7 +326,7 @@ export function planGarden(channels: GChannel[], categories: GCategory[], member
   const used = new Set<Section>([...plan.placements.map((p) => p.section), ...plan.creates.map((c) => c.section)]);
   for (const cat of categories) {
     const s = catSection.get(cat.id);
-    if (staying.has(cat.id) || (s && used.has(s))) continue;
+    if (staying.has(cat.id) || judged.kept.has(cat.id) || (s && used.has(s))) continue;
     plan.removeCategories.push({ id: cat.id, name: cat.name });
   }
 
@@ -321,7 +373,7 @@ export function renderGarden(p: GardenPlan, members: Member[], channelNames: Map
       items.push(renamed.has(pl.channelId) ? `#${old} → #${renamed.get(pl.channelId)}${mark}` : `#${old}${mark}`);
     }
     for (const c of p.creates.filter((x) => x.section === section)) items.push(`➕#${c.name}${c.mode === "save" ? " 🔐" : ""}`);
-    if (items.length) lines.push(`**${sectionCategoryName(section, members)}**: ${items.join(", ")}`);
+    if (items.length) lines.push(`**${planCategoryName(p, section, members)}**${p.adopted?.[section] ? " (yours)" : ""}: ${items.join(", ")}`);
   }
   if (p.archives.length) {
     lines.push(
@@ -331,6 +383,7 @@ export function renderGarden(p: GardenPlan, members: Member[], channelNames: Map
         .join(", ")}`,
     );
   }
+  if (p.kept?.length) lines.push(`**Keeping your categories as they are**: ${p.kept.map((c) => c.name).join(", ")}`);
   if (p.unsure.length) lines.push(`**Leaving where they are** (not sure where they go): ${p.unsure.map((u) => `#${u.name}`).join(", ")}`);
   if (p.removeCategories.length) lines.push(`**Empty categories to remove**: ${p.removeCategories.map((c) => c.name).join(", ")}`);
   lines.push("", "↪ moves · ♻️ back from the archive · ➕ new · 🔐 private and never sent to the AI");
@@ -512,9 +565,15 @@ export async function applyGarden(
   const me = guild.members.me!;
   const catFor = new Map<Section, string>();
 
+  const existingCats = new Set(guild.channels.cache.filter((c) => c.type === ChannelType.GuildCategory).map((c) => c.id));
   const ensureCategory = async (section: Section): Promise<string> => {
     const known = catFor.get(section);
     if (known) return known;
+    const yours = plan.adopted?.[section];
+    if (yours && guild.channels.cache.has(yours.id)) {
+      catFor.set(section, yours.id);
+      return yours.id;
+    }
     const name = sectionCategoryName(section, members);
     let cat = guild.channels.cache.find((c): c is CategoryChannel => c.type === ChannelType.GuildCategory && letters(c.name) === letters(name));
     if (!cat) {
@@ -591,9 +650,22 @@ export async function applyGarden(
   await step("order categories", async () => {
     const order = plan.order.filter((s) => s !== "archive" || opts.archive);
     const ids = await Promise.all(order.map((s) => ensureCategory(s)));
-    const others = guild.channels.cache.filter((c) => c.type === ChannelType.GuildCategory && !ids.includes(c.id)).map((c) => c.id);
     const archiveId = catFor.get("archive");
-    const all = [...ids.filter((id) => id !== archiveId), ...others, ...(archiveId ? [archiveId] : [])];
+    const pos = (id: string) => (guild.channels.cache.get(id) as CategoryChannel | undefined)?.position ?? 0;
+    const cats = guild.channels.cache.filter((c) => c.type === ChannelType.GuildCategory && c.id !== archiveId).map((c) => c.id);
+    let all: string[];
+    if (opts.rank) {
+      // /optimize: busiest areas on top, everything else after in the order it was.
+      const others = cats.filter((id) => !ids.includes(id)).sort((a, b) => pos(a) - pos(b));
+      all = [...ids.filter((id) => id !== archiveId), ...others];
+    } else {
+      // Keep the order people chose. New area categories slot in after the last area that was already there.
+      const fresh = ids.filter((id) => id !== archiveId && !existingCats.has(id));
+      const kept = cats.filter((id) => !fresh.includes(id)).sort((a, b) => pos(a) - pos(b));
+      const lastArea = Math.max(-1, ...kept.map((id, n) => (ids.includes(id) ? n : -1)));
+      all = [...kept.slice(0, lastArea + 1), ...fresh, ...kept.slice(lastArea + 1)];
+    }
+    if (archiveId) all.push(archiveId);
     await guild.channels.setPositions(all.map((id, position) => ({ channel: id, position })));
   });
   await step("order channels", async () => {
@@ -607,12 +679,18 @@ export async function applyGarden(
       return i === -1 ? 99 : i;
     };
     const rank = opts.rank ?? byLife;
+    const arrived = new Set([...plan.moves.map((m) => m.channelId), ...plan.archives.map((a) => a.channelId), ...result.created.map((c) => c.id)]);
     const positions: { channel: string; position: number }[] = [];
     for (const id of catFor.values()) {
-      const kids = [...guild.channels.cache.filter((c) => c.parentId === id).values()].sort(
-        (a, b) => rank(a.id, a.name) - rank(b.id, b.name) || a.name.localeCompare(b.name),
-      );
-      kids.forEach((c, i) => positions.push({ channel: c.id, position: i }));
+      const kids = [...guild.channels.cache.filter((c) => c.parentId === id).values()] as GuildChannel[];
+      const byRank = (a: GuildChannel, b: GuildChannel) => rank(a.id, a.name) - rank(b.id, b.name) || a.name.localeCompare(b.name);
+      // Channels that were already here keep the order people gave them. New arrivals go underneath,
+      // except the inbox, #today and #ask, which go on top when they're new.
+      const stayed = kids.filter((c) => !arrived.has(c.id)).sort((a, b) => a.position - b.position);
+      const incoming = kids.filter((c) => arrived.has(c.id)).sort(byRank);
+      const top = incoming.filter((c) => byLife(c.id, c.name) < 0);
+      const ordered = [...top, ...stayed, ...incoming.filter((c) => !top.includes(c))];
+      ordered.forEach((c, i) => positions.push({ channel: c.id, position: i }));
     }
     if (positions.length) await guild.channels.setPositions(positions);
   });

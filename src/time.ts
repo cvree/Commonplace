@@ -29,8 +29,8 @@ export function localNow(timeZone: string, at = new Date()): string {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${utcOffset(timeZone, at)} (${p.weekday})`;
 }
 
-/** Local hour (0-23) and weekday (0 = Sunday). */
-export function localClock(timeZone: string, at = new Date()): { hour: number; weekday: number; date: string } {
+/** Local hour (0-23), minute and weekday (0 = Sunday). */
+export function localClock(timeZone: string, at = new Date()): { hour: number; minute: number; weekday: number; date: string } {
   const p = Object.fromEntries(
     new Intl.DateTimeFormat("en-CA", {
       timeZone,
@@ -38,6 +38,7 @@ export function localClock(timeZone: string, at = new Date()): { hour: number; w
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
+      minute: "2-digit",
       hourCycle: "h23",
       weekday: "short",
     })
@@ -45,7 +46,7 @@ export function localClock(timeZone: string, at = new Date()): { hour: number; w
       .map((x) => [x.type, x.value]),
   );
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  return { hour: Number(p.hour), weekday: days.indexOf(p.weekday!), date: `${p.year}-${p.month}-${p.day}` };
+  return { hour: Number(p.hour), minute: Number(p.minute), weekday: days.indexOf(p.weekday!), date: `${p.year}-${p.month}-${p.day}` };
 }
 
 export type Repeat = "daily" | "weekdays" | "weekly" | "monthly" | "yearly";

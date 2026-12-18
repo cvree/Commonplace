@@ -294,6 +294,8 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
           `A check-in arrives at **${ctx.morningHour}:00** and **${ctx.eveningHour}:00** with buttons to tick off what you did. Streaks show up on Sunday.`,
           "",
           "**My tip:** start with 3. Once they stick I'll suggest one more each week. Every new habit comes with a step-by-step setup.",
+          "",
+          "**Want me to ask about something every day,** like your weight, sleep or meds? Tap it in **Pick your routines** in the welcome channel, or `/checkin on`.",
         ];
         actions.push(
           row(

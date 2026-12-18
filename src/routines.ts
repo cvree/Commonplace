@@ -1,0 +1,1035 @@
+// The Discord side of daily check-ins and the "pick your routines" role menu.
+// bot.ts hands over reactions, DMs, buttons, forms and /checkin; everything else lives here.
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelType,
+  ModalBuilder,
+  PermissionFlagsBits,
+  TextInputBuilder,
+  TextInputStyle,
+  type AutocompleteInteraction,
+  type ButtonInteraction,
+  type CategoryChannel,
+  type ChatInputCommandInteraction,
+  type Client,
+  type Guild,
+  type GuildMember,
+  type Message,
+  type MessageReaction,
+  type ModalSubmitInteraction,
+  type PartialGuildMember,
+  type PartialMessageReaction,
+  type PartialUser,
+  type TextChannel,
+  type User,
+} from "discord.js";
+import {
+  BUILTIN_TRACKERS,
+  CheckinStore,
+  describeDraft,
+  draftFromForm,
+  findClock,
+  hhmm,
+  logStreak,
+  minutesOf,
+  nextTrackerSuggestion,
+  parseAnswer,
+  perDay,
+  prettyTime,
+  shouldAsk,
+  sparkline,
+  takenAt,
+  trackerFromDraft,
+  trendLine,
+  valueText,
+  type Answer,
+  type CheckinLog,
+  type CustomDraft,
+  type Tracker,
+} from "./checkins.js";
+import { area as areaOf, collection as collectionOf, collectionForChannel } from "./collections.js";
+import type { Store } from "./db.js";
+import { sectionCategoryName, sectionOfCategory, ARCHIVE } from "./garden.js";
+import { parseTime } from "./life/guides.js";
+import { addDays } from "./life/schedule.js";
+import { chartPng } from "./charts.js";
+import { localClock, discordTime } from "./time.js";
+import { FEATURES, PLUS, featureItem, itemFor, pickerPosts, postEmbed, postReactions, roleName, trackerItem, type PickItem, type PickerPost } from "./roles.js";
+
+const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
+
+/** What bot.ts does when a Dodo feature (not a check-in) is picked from the menu. */
+export interface RoutineHooks {
+  timezone: string;
+  morningHour: number;
+  /** Switch a feature on or off for someone. Returns one or two lines for their DM. */
+  feature(guild: Guild, member: GuildMember, key: string, on: boolean): Promise<string>;
+  featureOn(guildId: string, userId: string, key: string): boolean;
+}
+
+interface PickerState {
+  channelId: string;
+  /** slot → message id */
+  msgs: Record<string, string>;
+}
+
+interface AskRef {
+  g: string;
+  u: string;
+  t: string;
+  day: string;
+}
+
+/** Example answers, so the ask shows exactly what to type. */
+const EXAMPLE: Record<string, string> = { weight: "182.4 at 7:10am", sleep: "7.5, woke 6:45am", water: "8", meds: "yes 9am", workout: "ran 2 miles, 25 min", mood: "7", journal: "Long day, good dinner with Sam." };
+
+function example(tr: Tracker): string {
+  if (EXAMPLE[tr.id] && tr.builtin) return EXAMPLE[tr.id]!;
+  const at = tr.askTime ? " at 8am" : "";
+  if (tr.kind === "yesno") return `yes${at}`;
+  if (tr.kind === "scale") return "7";
+  if (tr.kind === "text") return "a few words";
+  return `12${tr.unit ? ` ${tr.unit}` : ""}${at}`;
+}
+
+export class Routines {
+  readonly checkins: CheckinStore;
+  /** People who just took a menu reaction back because we did, so it isn't read as "drop it". */
+  private quietRemovals = new Set<string>();
+
+  constructor(
+    /** A getter: the client is swapped once at startup if Presence Intent is off. */
+    private clientOf: () => Client,
+    private store: Store,
+    private hooks: RoutineHooks,
+  ) {
+    this.checkins = new CheckinStore(store.db);
+  }
+
+  private get client(): Client {
+    return this.clientOf();
+  }
+
+  private today(): string {
+    return localClock(this.hooks.timezone).date;
+  }
+
+  private nowMinutes(): number {
+    const c = localClock(this.hooks.timezone);
+    return c.hour * 60 + c.minute;
+  }
+
+  private state<T>(key: string): T | null {
+    const raw = this.store.getState(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  }
+
+  // ───────────────────────── the menu ─────────────────────────
+
+  private posts(guildId: string): PickerPost[] {
+    return pickerPosts(BUILTIN_TRACKERS, this.checkins.custom(guildId));
+  }
+
+  /**
+   * Post (or refresh in place) the role menu in the welcome channel, make the roles it gives,
+   * and put the right emoji under each post. `fresh` deletes and reposts it, so it sits below the welcome posts again.
+   */
+  async ensurePicker(guild: Guild, channelId: string, fresh = false): Promise<string[]> {
+    const ch = guild.channels.cache.get(channelId);
+    if (!ch || ch.type !== ChannelType.GuildText) return ["The welcome channel is missing."];
+    const problems: string[] = [];
+    const me = guild.members.me!;
+    // The welcome channel stops people adding new emoji, which also stops Dodo unless it's allowed by name.
+    const perms = ch.permissionsFor(me);
+    if (!perms?.has(PermissionFlagsBits.AddReactions) || !perms.has(PermissionFlagsBits.EmbedLinks)) {
+      await ch.permissionOverwrites.edit(me.id, { AddReactions: true, EmbedLinks: true, ViewChannel: true, SendMessages: true, ReadMessageHistory: true }).catch(() => problems.push("I can't add emoji in the welcome channel. Give Dodo **Add Reactions** and **Embed Links** there."));
+    }
+    await this.ensureRoles(guild).catch((e) => problems.push(`Roles: ${(e as Error).message}`));
+
+    const saved = this.state<PickerState>(`rolepicker:${guild.id}`);
+    const old = saved?.channelId === ch.id ? saved.msgs : {};
+    if (fresh) {
+      for (const id of Object.values(old)) await ch.messages.delete(id).catch(() => {});
+    }
+    const msgs: Record<string, string> = {};
+    const posts = this.posts(guild.id);
+    let broke = fresh;
+    for (const p of posts) {
+      const embed = postEmbed(p);
+      let msg = !broke && old[p.slot] ? await ch.messages.fetch(old[p.slot]!).catch(() => null) : null;
+      if (msg) await msg.edit({ embeds: [embed], content: null });
+      else {
+        // A missing post in the middle would put the rest out of order: repost from here down.
+        if (!broke) for (const [slot, id] of Object.entries(old)) if (!msgs[slot] && slot !== p.slot) await ch.messages.delete(id).catch(() => {});
+        broke = true;
+        msg = await ch.send({ embeds: [embed] });
+      }
+      msgs[p.slot] = msg.id;
+      await this.syncReactions(msg, postReactions(p)).catch(() => problems.push(`Couldn't add the emoji under "${p.title}".`));
+    }
+    for (const [slot, id] of Object.entries(old)) if (!msgs[slot] && !Object.values(msgs).includes(id)) await ch.messages.delete(id).catch(() => {});
+    this.store.setState(`rolepicker:${guild.id}`, JSON.stringify({ channelId: ch.id, msgs } satisfies PickerState));
+    return problems;
+  }
+
+  /** The newest message id of the menu, so bot.ts can tell if the welcome posts were sent after it. */
+  pickerFirstId(guildId: string): string | null {
+    const s = this.state<PickerState>(`rolepicker:${guildId}`);
+    return s?.msgs.intro ?? null;
+  }
+
+  private async syncReactions(msg: Message, want: string[]): Promise<void> {
+    const me = this.client.user!.id;
+    for (const r of msg.reactions.cache.values()) {
+      if (!r.me) continue;
+      if (!want.some((e) => e.replace(/\uFE0F/g, "") === (r.emoji.name ?? "").replace(/\uFE0F/g, ""))) await r.users.remove(me).catch(() => {});
+    }
+    for (const e of want) {
+      const have = msg.reactions.cache.find((r) => (r.emoji.name ?? "").replace(/\uFE0F/g, "") === e.replace(/\uFE0F/g, ""));
+      if (!have?.me) await msg.react(e);
+    }
+  }
+
+  private allItems(guildId: string): PickItem[] {
+    return [...this.checkins.trackers(guildId).map(trackerItem), ...FEATURES.map(featureItem)];
+  }
+
+  /** Make any missing roles, and keep names in step with the menu. Skipped quietly without Manage Roles. */
+  async ensureRoles(guild: Guild): Promise<void> {
+    const me = guild.members.me;
+    if (!me?.permissions.has(PermissionFlagsBits.ManageRoles)) throw new Error("Dodo needs **Manage Roles** to hand out roles. The menu still switches things on without it.");
+    await guild.roles.fetch();
+    for (const item of this.allItems(guild.id)) await this.roleFor(guild, item, true);
+  }
+
+  /** The role for a menu item, made if `create` and it doesn't exist yet. */
+  private async roleFor(guild: Guild, item: PickItem, create: boolean): Promise<string | null> {
+    const key = `role:${guild.id}:${item.key}`;
+    const name = roleName(item);
+    const savedId = this.store.getState(key);
+    let role = savedId ? guild.roles.cache.get(savedId) : undefined;
+    role ??= guild.roles.cache.find((r) => r.name === name);
+    const me = guild.members.me;
+    const canManage = Boolean(me?.permissions.has(PermissionFlagsBits.ManageRoles));
+    if (!role && create && canManage) {
+      role = await guild.roles.create({ name, colors: { primaryColor: item.color }, mentionable: false, hoist: false, permissions: [], reason: "Dodo: pick your routines" });
+    } else if (role && canManage && role.editable && role.name !== name) {
+      await role.setName(name, "Dodo: menu changed").catch(() => {});
+    }
+    if (!role) return null;
+    if (role.id !== savedId) this.store.setState(key, role.id);
+    return role.id;
+  }
+
+  private itemByRole(guildId: string, roleId: string): PickItem | null {
+    return this.allItems(guildId).find((it) => this.store.getState(`role:${guildId}:${it.key}`) === roleId) ?? null;
+  }
+
+  private slotOf(guildId: string, messageId: string): string | null {
+    const s = this.state<PickerState>(`rolepicker:${guildId}`);
+    if (!s) return null;
+    return Object.entries(s.msgs).find(([, id]) => id === messageId)?.[0] ?? null;
+  }
+
+  /** A tap on the menu. Returns true if it was a menu post. */
+  async onReaction(r: MessageReaction | PartialMessageReaction, u: User | PartialUser, added: boolean): Promise<boolean> {
+    const guildId = r.message.guildId;
+    if (!guildId || u.id === this.client.user?.id) return false;
+    const slot = this.slotOf(guildId, r.message.id);
+    if (!slot) return false;
+    const guild = this.client.guilds.cache.get(guildId);
+    const member = await guild?.members.fetch(u.id).catch(() => null);
+    if (!guild || !member || member.user.bot) return true;
+    const item = itemFor(this.posts(guildId), slot, r.emoji.name);
+    const quietKey = `${r.message.id}:${u.id}`;
+    if (item === "plus") {
+      if (!added) return true;
+      this.quietRemovals.add(quietKey);
+      await r.users.remove(u.id).catch(() => {});
+      await this.startCustom(guild, member);
+      return true;
+    }
+    if (!item) {
+      // Someone added an emoji that isn't on the menu: take it off again.
+      if (added) await r.users.remove(u.id).catch(() => {});
+      return true;
+    }
+    if (!added && this.quietRemovals.delete(quietKey)) return true;
+    await this.setItem(guild, member, item, added, "menu");
+    return true;
+  }
+
+  /** Roles handed out by hand (Server Settings → Members) switch things on and off too. */
+  async onMemberUpdate(before: GuildMember | PartialGuildMember, after: GuildMember): Promise<void> {
+    if (before.partial || after.user.bot) return;
+    const added = after.roles.cache.filter((r) => !before.roles.cache.has(r.id));
+    const removed = before.roles.cache.filter((r) => !after.roles.cache.has(r.id));
+    for (const role of added.values()) {
+      const item = this.itemByRole(after.guild.id, role.id);
+      if (item) await this.setItem(after.guild, after, item, true, "role");
+    }
+    for (const role of removed.values()) {
+      const item = this.itemByRole(after.guild.id, role.id);
+      if (item) await this.setItem(after.guild, after, item, false, "role");
+    }
+  }
+
+  private isOn(guildId: string, userId: string, item: PickItem): boolean {
+    return item.key.startsWith("t:") ? this.checkins.isOn(guildId, userId, item.key.slice(2)) : this.hooks.featureOn(guildId, userId, item.key.slice(2));
+  }
+
+  /** Turn one menu item on or off for someone: the role, the thing itself, and a DM saying what happens next. */
+  async setItem(guild: Guild, member: GuildMember, item: PickItem, on: boolean, via: "menu" | "role" | "button" | "command"): Promise<string> {
+    const already = this.isOn(guild.id, member.id, item) === on;
+    const tr = item.key.startsWith("t:") ? this.checkins.tracker(guild.id, item.key.slice(2)) : undefined;
+    if (item.key.startsWith("t:") && !tr) return "That check-in is gone.";
+    // Switch it first, so the role change below (which Discord reports back to us) finds it already done.
+    let featureText = "";
+    if (!already) {
+      if (tr) this.checkins.setOn(guild.id, member.id, tr, on, this.today());
+      else featureText = await this.hooks.feature(guild, member, item.key.slice(2), on);
+    }
+    if (via !== "role") {
+      const roleId = await this.roleFor(guild, item, on).catch(() => null);
+      if (roleId) {
+        if (on && !member.roles.cache.has(roleId)) await member.roles.add(roleId, "Picked in Dodo's menu").catch(() => {});
+        if (!on && member.roles.cache.has(roleId)) await member.roles.remove(roleId, "Dropped in Dodo's menu").catch(() => {});
+      }
+    }
+    if (already) return on ? `${item.emoji} ${item.label} is already on.` : `${item.emoji} ${item.label} is already off.`;
+    let text: string;
+    let components: ActionRowBuilder<ButtonBuilder>[] = [];
+    if (tr) {
+      if (on) {
+        const v = await this.welcomeView(guild, member.id, tr);
+        text = v.content;
+        components = v.components;
+      } else {
+        text = `${tr.emoji} **${tr.name} is off.** I won't ask anymore. Everything you logged is kept: \`/checkin history\` shows it. Tap it in the menu again any time.`;
+      }
+    } else {
+      text = featureText;
+    }
+    await member.send({ content: text, components }).catch(() => null);
+    return text;
+  }
+
+  /** The "you're on" DM for a check-in: when I'll ask, how to log, and buttons to change it. */
+  private async welcomeView(guild: Guild, userId: string, tr: Tracker) {
+    const u = this.checkins.user(guild.id, userId, tr.id)!;
+    const today = this.today();
+    // Picked after today's ask time: start tomorrow instead of pinging straight away.
+    const late = this.nowMinutes() > minutesOf(u.ask_at) && !this.checkins.loggedOn(guild.id, userId, tr.id, today);
+    if (late) this.store.setState(`ck-skip:${guild.id}:${userId}:${tr.id}:${today}`, "1");
+    const ch = u.private ? null : await this.logChannel(guild, tr).catch(() => null);
+    const where = ch ? `Each answer is logged in <#${ch.id}>.` : "Your answers stay here in our DMs.";
+    return {
+      content: [
+        `${tr.emoji} **${tr.name} is on.**`,
+        `Every day at **${prettyTime(u.ask_at)}** I'll DM you: _${tr.question}_`,
+        late ? "Today's time has passed, so the first one comes tomorrow. Already done today? Tap **Log now**." : "",
+        `**Log before then and I won't message you that day.** Reply to me (\`${example(tr)}\`)${ch ? `, post in <#${ch.id}>` : ""}, or use \`/checkin log\`.`,
+        where,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      components: [this.settingsRow(guild.id, tr, Boolean(u.private), ch?.name ?? tr.channel)],
+    };
+  }
+
+  private settingsRow(guildId: string, tr: Tracker, priv: boolean, channelName: string) {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`ck:log:${guildId}:${tr.id}`).setLabel("Log now").setEmoji("✍️").setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`ck:time:${guildId}:${tr.id}`).setLabel("Change time").setEmoji("⏰").setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`ck:where:${guildId}:${tr.id}`)
+        .setLabel(priv ? `Log in #${channelName}`.slice(0, 80) : "Keep it in DMs")
+        .setEmoji(priv ? "📢" : "🔒")
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`ck:stop:${guildId}:${tr.id}`).setLabel("Stop").setStyle(ButtonStyle.Secondary),
+    );
+  }
+
+  // ───────────────────────── the log channel ─────────────────────────
+
+  /**
+   * Where a check-in is logged. An existing channel with its name wins wherever it is. Otherwise it's made next to
+   * what's already there: in the category for its life area, a category of yours whose name fits that area,
+   * or the category that already holds channels about it. Only if none fits is a new area category made.
+   */
+  async logChannel(guild: Guild, tr: Tracker): Promise<TextChannel | null> {
+    const key = `ck-chan:${guild.id}:${tr.id}`;
+    const saved = this.store.getState(key);
+    const known = saved ? guild.channels.cache.get(saved) : undefined;
+    if (known?.type === ChannelType.GuildText) return known;
+    const byName = guild.channels.cache.find((c): c is TextChannel => c.type === ChannelType.GuildText && c.name === tr.channel);
+    if (byName) {
+      this.store.setState(key, byName.id);
+      return byName;
+    }
+    const me = guild.members.me;
+    if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) return null;
+    const parent = await this.categoryFor(guild, tr.area);
+    const ch = await guild.channels.create({
+      name: tr.channel,
+      type: ChannelType.GuildText,
+      parent: parent?.id,
+      topic: `${tr.emoji} ${tr.name} check-ins. Post here any time (like "${example(tr)}") and I'll log it. Pick it in the welcome channel to get a daily DM.`,
+      reason: `Dodo: ${tr.name} check-ins`,
+    });
+    this.store.upsertChannel(ch.id, guild.id, ch.name, "save");
+    this.store.setChannelMode(ch.id, "save");
+    const coll = collectionForChannel(tr.channel) ?? (tr.area === "body" ? "health" : tr.area === "heart" ? "mood" : null);
+    this.store.setChannelCollection(ch.id, coll);
+    this.store.setChannelPlace(ch.id, tr.area, null);
+    this.store.setState(key, ch.id);
+    this.store.setState(`ck-made:${ch.id}`, tr.id);
+    log(`Made #${ch.name} for ${tr.name} check-ins in ${guild.name}`);
+    return ch;
+  }
+
+  private async categoryFor(guild: Guild, areaKey: Tracker["area"]): Promise<CategoryChannel | null> {
+    const cats = [...guild.channels.cache.values()].filter((c): c is CategoryChannel => c.type === ChannelType.GuildCategory);
+    const fitsArea = (name: string) => {
+      if (sectionOfCategory(name, []) === areaKey) return true;
+      const coll = collectionForChannel(name);
+      return Boolean(coll && collectionOf(coll)?.area === areaKey);
+    };
+    const named = cats.find((c) => fitsArea(c.name) && c.name !== ARCHIVE);
+    if (named) return named;
+    // Where channels about this area already live (e.g. #health under your "Personal" category).
+    const counts = new Map<string, number>();
+    for (const c of guild.channels.cache.values()) {
+      if (c.type !== ChannelType.GuildText || !c.parentId) continue;
+      const parent = cats.find((x) => x.id === c.parentId);
+      if (!parent || parent.name === ARCHIVE) continue;
+      const coll = collectionForChannel(c.name);
+      if (coll && collectionOf(coll)?.area === areaKey) counts.set(c.parentId, (counts.get(c.parentId) ?? 0) + 1);
+    }
+    const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (best) return cats.find((c) => c.id === best[0]) ?? null;
+    const name = sectionCategoryName(areaKey, []);
+    const made = await guild.channels.create({ name, type: ChannelType.GuildCategory, reason: "Dodo: a home for check-ins" });
+    // New categories go above the archive, not under it.
+    const archive = cats.find((c) => c.name === ARCHIVE);
+    if (archive) await made.setPosition(Math.max(0, archive.position)).catch(() => {});
+    return made;
+  }
+
+  // ───────────────────────── asking ─────────────────────────
+
+  /** Runs every minute: sends each due question once, and once a day offers one more check-in to people whose stick. */
+  async tick(): Promise<void> {
+    const clock = localClock(this.hooks.timezone);
+    const nowMin = clock.hour * 60 + clock.minute;
+    const now = Date.now();
+    for (const guild of this.client.guilds.cache.values()) {
+      for (const u of this.checkins.active(guild.id)) {
+        const tr = this.checkins.tracker(guild.id, u.tracker_id);
+        if (!tr) continue;
+        const base = `${guild.id}:${u.user_id}:${tr.id}:${clock.date}`;
+        const snooze = this.store.getState(`ck-snooze:${base}`);
+        const due = shouldAsk({
+          enabled: true,
+          askAt: u.ask_at,
+          nowMinutes: nowMin,
+          loggedToday: this.checkins.loggedOn(guild.id, u.user_id, tr.id, clock.date),
+          askedToday: Boolean(this.store.getState(`ck-ask:${base}`)),
+          skippedToday: Boolean(this.store.getState(`ck-skip:${base}`)),
+          snoozedUntil: snooze ? Number(snooze) : null,
+          now,
+        });
+        if (!due) continue;
+        this.store.setState(`ck-snooze:${base}`, "");
+        await this.ask(guild, u.user_id, tr, clock.date).catch((e) => log(`check-in ask failed for ${tr.id}:`, e));
+      }
+      if (clock.hour === this.hooks.morningHour && this.store.getState(`ck-suggest-run:${guild.id}`) !== clock.date) {
+        this.store.setState(`ck-suggest-run:${guild.id}`, clock.date);
+        await this.suggestMore(guild, clock.date).catch((e) => log("check-in suggestion error", e));
+      }
+    }
+  }
+
+  private async ask(guild: Guild, userId: string, tr: Tracker, day: string): Promise<void> {
+    const member = guild.members.cache.get(userId) ?? (await guild.members.fetch(userId).catch(() => null));
+    if (!member) return;
+    const sent = await member.send(this.askView(guild.id, tr)).catch(() => null);
+    const base = `${guild.id}:${userId}:${tr.id}:${day}`;
+    // Marked as asked even if DMs are closed, so it doesn't retry every minute.
+    this.store.setState(`ck-ask:${base}`, sent ? `${sent.channelId}:${sent.id}` : "closed");
+    if (sent) this.store.setState(`ck-msg:${sent.id}`, JSON.stringify({ g: guild.id, u: userId, t: tr.id, day } satisfies AskRef));
+  }
+
+  private askView(guildId: string, tr: Tracker) {
+    return {
+      content: `${tr.emoji} **${tr.name} check-in** · ${tr.question}\nReply like \`${example(tr)}\`, or tap **Log it**.`,
+      components: [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder().setCustomId(`ck:log:${guildId}:${tr.id}`).setLabel("Log it").setEmoji("✍️").setStyle(ButtonStyle.Primary),
+          new ButtonBuilder().setCustomId(`ck:snooze:${guildId}:${tr.id}`).setLabel("In an hour").setEmoji("😴").setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId(`ck:skip:${guildId}:${tr.id}`).setLabel("Skip today").setEmoji("⏭️").setStyle(ButtonStyle.Secondary),
+        ),
+      ],
+    };
+  }
+
+  /** Once a week at most: "your check-ins are sticking, add one more?" */
+  private async suggestMore(guild: Guild, today: string): Promise<void> {
+    const byUser = new Map<string, string[]>();
+    for (const u of this.checkins.active(guild.id)) byUser.set(u.user_id, [...(byUser.get(u.user_id) ?? []), u.tracker_id]);
+    const catalog = this.checkins.trackers(guild.id);
+    for (const [userId, onIds] of byUser) {
+      const key = `ck-suggest:${guild.id}:${userId}`;
+      const logs = this.checkins.logs(guild.id, userId, null, addDays(today, -6));
+      const everOn = new Set(this.checkins.mine(guild.id, userId).map((x) => x.tracker_id));
+      const pick = nextTrackerSuggestion(onIds, logs, today, this.store.getState(key), catalog.filter((tr) => !everOn.has(tr.id) || onIds.includes(tr.id)));
+      if (!pick) continue;
+      this.store.setState(key, today);
+      const member = guild.members.cache.get(userId);
+      const names = onIds.map((id) => catalog.find((x) => x.id === id)).filter(Boolean).map((x) => `${x!.emoji} ${x!.name}`);
+      await member
+        ?.send({
+          content: `🌱 **Your check-ins are sticking.** ${names.join(", ")}: at least 5 of the last 7 days. Ready to add one more?\n${pick.emoji} **${pick.name}**: ${pick.blurb}.`,
+          components: [
+            new ActionRowBuilder<ButtonBuilder>().addComponents(
+              new ButtonBuilder().setCustomId(`ck:add:${guild.id}:${pick.id}`).setLabel(`Add ${pick.name}`.slice(0, 80)).setEmoji(pick.emoji).setStyle(ButtonStyle.Primary),
+              new ButtonBuilder().setCustomId(`ck:no:${guild.id}`).setLabel("Not now").setStyle(ButtonStyle.Secondary),
+            ),
+          ],
+        })
+        .catch(() => {});
+    }
+  }
+
+  // ───────────────────────── logging ─────────────────────────
+
+  /**
+   * Save an answer, update today's ask (so it stops waiting), and log it in the channel.
+   * `fromChannelMessage`: they posted it in the log channel themselves, so it isn't posted again.
+   */
+  async record(guild: Guild, userId: string, tr: Tracker, ans: Extract<Answer, { ok: true }>, source: "dm" | "channel" | "button" | "command", fromChannelMessage?: Message): Promise<{ entry: CheckinLog; line: string }> {
+    const now = Date.now();
+    const { day, at } = takenAt(this.hooks.timezone, this.today(), ans.clock, now);
+    const entry = this.checkins.log({ guild_id: guild.id, user_id: userId, tracker_id: tr.id, day, value: ans.value, text: ans.text, unit: ans.unit, taken_at: ans.clock || tr.askTime ? at : null, logged_at: now, source });
+    const history = this.checkins.logs(guild.id, userId, tr.id, addDays(day, -30));
+    const trend = trendLine(tr, history, entry);
+    const streak = logStreak(new Set(history.map((l) => l.day)), this.today());
+    const time = entry.taken_at && tr.askTime ? ` · ${tr.timeLabel || "at"} ${discordTime(entry.taken_at, "t")}` : "";
+    const line = `${tr.emoji} **${valueText(tr, entry)}**${time}${trend ? `\n${trend}` : ""}${streak >= 3 ? ` · 🔥 ${streak} days` : ""}`;
+
+    // Today's ask stops waiting: it turns into the logged line.
+    const askRaw = this.store.getState(`ck-ask:${guild.id}:${userId}:${tr.id}:${day}`);
+    if (askRaw && askRaw.includes(":")) {
+      const [channelId, messageId] = askRaw.split(":") as [string, string];
+      const ch = await this.client.channels.fetch(channelId).catch(() => null);
+      const msg = ch?.isTextBased() ? await ch.messages.fetch(messageId).catch(() => null) : null;
+      await msg?.edit({ content: `✅ **${tr.name}** logged · ${line}`, components: [this.undoRow(guild.id, entry.id)] }).catch(() => {});
+    }
+    if (!askRaw) this.store.setState(`ck-ask:${guild.id}:${userId}:${tr.id}:${day}`, "logged"); // logged before the ask: stay quiet today
+
+    if (fromChannelMessage) {
+      await fromChannelMessage.react("✅").catch(() => {});
+      if (trend || streak >= 3) await fromChannelMessage.reply({ content: `${trend}${streak >= 3 ? `${trend ? " · " : ""}🔥 ${streak} days` : ""}`, allowedMentions: { repliedUser: false } }).catch(() => {});
+    } else if (!this.isPrivate(guild.id, userId, tr)) {
+      const ch = await this.logChannel(guild, tr).catch(() => null);
+      const member = guild.members.cache.get(userId);
+      if (ch) await ch.send({ content: `**${member?.displayName ?? "Someone"}** · ${line}`, allowedMentions: { parse: [] } }).catch(() => {});
+    }
+    return { entry, line };
+  }
+
+  private undoRow(guildId: string, logId: number) {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`ck:undo:${guildId}:${logId}`).setLabel("Undo").setEmoji("↩️").setStyle(ButtonStyle.Secondary));
+  }
+
+  /** Open asks today that haven't been answered, newest first. */
+  private openAsks(guildId: string, userId: string): { tr: Tracker; messageId: string }[] {
+    const today = this.today();
+    const out: { tr: Tracker; messageId: string; at: number }[] = [];
+    for (const u of this.checkins.mine(guildId, userId)) {
+      if (!u.enabled) continue;
+      const raw = this.store.getState(`ck-ask:${guildId}:${userId}:${u.tracker_id}:${today}`);
+      if (!raw || !raw.includes(":")) continue;
+      if (this.checkins.loggedOn(guildId, userId, u.tracker_id, today)) continue;
+      const tr = this.checkins.tracker(guildId, u.tracker_id);
+      const messageId = raw.split(":")[1]!;
+      if (tr) out.push({ tr, messageId, at: Number((BigInt(messageId) >> 22n) + 1420070400000n) });
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
+
+  /** A DM to Dodo that answers a check-in. True if it was one (handled), false to treat it as a normal DM. */
+  async onDirectMessage(m: Message, guild: Guild): Promise<boolean> {
+    const text = m.content.trim();
+    if (!text) return false;
+    // 1. A reply to the question itself.
+    if (m.reference?.messageId) {
+      const ref = this.state<AskRef>(`ck-msg:${m.reference.messageId}`);
+      const tr = ref ? this.checkins.tracker(ref.g, ref.t) : undefined;
+      if (ref && tr) return this.answerFrom(m, this.client.guilds.cache.get(ref.g) ?? guild, tr, text);
+    }
+    // 2. Named: "weight 182.4", "sleep 7.5 woke 6am", "journal: long day". A question ("weight loss tips?") isn't one.
+    const mine = this.checkins.mine(guild.id, m.author.id).filter((u) => u.enabled);
+    for (const u of mine) {
+      const tr = this.checkins.tracker(guild.id, u.tracker_id);
+      if (!tr || text.endsWith("?")) continue;
+      const name = `(${tr.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|${tr.id})`;
+      const re = tr.kind === "text" ? new RegExp(`^${name}\\s*:\\s*\\S`, "i") : new RegExp(`^${name}\\b\\s*[:=-]?\\s*\\S`, "i");
+      if (!re.test(text)) continue;
+      const ans = parseAnswer(tr, text);
+      if (ans.ok) return this.answerFrom(m, guild, tr, text, ans);
+    }
+    // 3. Right after a question: a plain answer to the newest one that's still open.
+    const open = this.openAsks(guild.id, m.author.id);
+    const newest = open[0];
+    if (newest && !text.endsWith("?")) {
+      const ans = parseAnswer(newest.tr, text);
+      const recent = Date.now() - Number((BigInt(newest.messageId) >> 22n) + 1420070400000n) < 6 * 3_600_000;
+      if (ans.ok && (newest.tr.kind !== "text" || recent)) return this.answerFrom(m, guild, newest.tr, text, ans);
+    }
+    return false;
+  }
+
+  private async answerFrom(m: Message, guild: Guild, tr: Tracker, text: string, parsed?: Answer): Promise<boolean> {
+    const ans = parsed ?? parseAnswer(tr, text);
+    if (!ans.ok) {
+      await m.reply({ content: `${tr.emoji} ${ans.why}`, allowedMentions: { repliedUser: false } });
+      return true;
+    }
+    const { entry, line } = await this.record(guild, m.author.id, tr, ans, "dm");
+    const where = this.whereNote(guild, m.author.id, tr);
+    await m.reply({ content: `✅ Logged · ${line}${where}`, components: [this.undoRow(guild.id, entry.id)], allowedMentions: { repliedUser: false } });
+    return true;
+  }
+
+  /** Their own choice wins; someone who never turned it on gets the check-in's default. */
+  private isPrivate(guildId: string, userId: string, tr: Tracker): boolean {
+    const u = this.checkins.user(guildId, userId, tr.id);
+    return u ? Boolean(u.private) : Boolean(tr.privateByDefault);
+  }
+
+  private whereNote(guild: Guild, userId: string, tr: Tracker): string {
+    const chId = this.store.getState(`ck-chan:${guild.id}:${tr.id}`);
+    return !this.isPrivate(guild.id, userId, tr) && chId ? `\n_Also in <#${chId}>._` : "";
+  }
+
+  /** A post in a check-in's own channel ("182.4 at 7am" in #weight). True if it was logged. */
+  async onChannelMessage(m: Message): Promise<boolean> {
+    if (!m.guild) return false;
+    const tr = this.checkins.trackers(m.guild.id).find((x) => this.store.getState(`ck-chan:${m.guild!.id}:${x.id}`) === m.channelId);
+    if (!tr) return false;
+    // In a channel Dodo made for it, anyone's number is a log. In a channel of yours that it shares,
+    // only people who have the check-in on, so everyday chat there stays chat.
+    const dodoMade = this.store.getState(`ck-made:${m.channelId}`) === tr.id;
+    const on = this.checkins.isOn(m.guild.id, m.author.id, tr.id);
+    if (!on && (!dodoMade || tr.kind === "text")) return false;
+    const ans = parseAnswer(tr, m.content);
+    if (!ans.ok) return false;
+    if (tr.kind !== "text" && tr.kind !== "yesno" && !/\d/.test(m.content)) return false;
+    await this.record(m.guild, m.author.id, tr, ans, "channel", m);
+    return true;
+  }
+
+  // ───────────────────────── making your own ─────────────────────────
+
+  private async startCustom(guild: Guild, member: GuildMember): Promise<void> {
+    await member
+      .send({
+        content: [
+          "✨ **Let's make a new check-in.** It becomes a role in the menu that anyone here can pick.",
+          "I'll ask you 5 quick things: what it's called, its emoji, what I should ask, what kind of answer, and what time.",
+          "_Examples: 💊 Vitamins · yes/no + time · 9am. 👟 Steps · number steps · 9pm. 📖 Reading · number pages · 10pm._",
+        ].join("\n"),
+        components: [new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`ck:new:${guild.id}`).setLabel("Start").setEmoji("✨").setStyle(ButtonStyle.Primary))],
+      })
+      .catch(() => {});
+  }
+
+  private customModal(guildId: string, prefill?: CustomDraft & { answer?: string; when?: string }): ModalBuilder {
+    const input = (id: string, label: string, placeholder: string, value: string | undefined, required: boolean, style = TextInputStyle.Short, max = 100) => {
+      const b = new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(placeholder).setStyle(style).setRequired(required).setMaxLength(max);
+      if (value) b.setValue(value);
+      return new ActionRowBuilder<TextInputBuilder>().addComponents(b);
+    };
+    return new ModalBuilder()
+      .setCustomId(`ckm:new:${guildId}`)
+      .setTitle("Make a new check-in")
+      .addComponents(
+        input("name", "What's it called?", "Vitamins", prefill?.name, true, TextInputStyle.Short, 32),
+        input("emoji", "Its emoji", "💊", prefill?.emoji, false, TextInputStyle.Short, 16),
+        input("question", "What should I ask you?", "Did you take your vitamins?", prefill?.question, false, TextInputStyle.Short, 200),
+        input("answer", "What kind of answer?", "yes/no · number lb · 1-10 · words (add 'time')", prefill?.answer, false, TextInputStyle.Short, 60),
+        input("when", "What time should I ask?", "9am", prefill?.when ?? (prefill ? prettyTime(prefill.at) : undefined), false, TextInputStyle.Short, 20),
+      );
+  }
+
+  private draftView(guildId: string, draftId: string, d: CustomDraft) {
+    return {
+      content: `**Here's your new check-in:**\n${describeDraft(d)}\n\nLook right? **Make it** adds it to the menu with its own role and turns it on for you.`,
+      components: [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder().setCustomId(`ck:make:${guildId}:${draftId}`).setLabel("Make it").setEmoji("✨").setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`ck:dtime:${guildId}:${draftId}`)
+            .setLabel(d.askTime ? "Don't ask what time" : "Also ask what time")
+            .setEmoji("⏰")
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId(`ck:edit:${guildId}:${draftId}`).setLabel("Change").setEmoji("✏️").setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId(`ck:cancel:${guildId}:${draftId}`).setLabel("Cancel").setStyle(ButtonStyle.Secondary),
+        ),
+      ],
+    };
+  }
+
+  private async makeCustom(guild: Guild, member: GuildMember, d: CustomDraft): Promise<string> {
+    if (this.checkins.custom(guild.id).length >= 60) return "This server has 60 homemade check-ins already. Remove one with `/checkin remove` first.";
+    const existing = this.checkins.trackers(guild.id).find((x) => x.name.toLowerCase() === d.name.toLowerCase());
+    if (existing) {
+      await this.setItem(guild, member, trackerItem(existing), true, "button");
+      return `${existing.emoji} **${existing.name}** already exists, so I turned it on for you instead.`;
+    }
+    const tr = trackerFromDraft(d, this.checkins.newId(guild.id, d.name), member.id);
+    this.checkins.addCustom(guild.id, tr);
+    const welcome = this.state<PickerState>(`rolepicker:${guild.id}`);
+    if (welcome) await this.ensurePicker(guild, welcome.channelId).catch((e) => log("menu refresh error", e));
+    else await this.roleFor(guild, trackerItem(tr), true).catch(() => null);
+    await this.setItem(guild, member, trackerItem(tr), true, "button");
+    return `✨ **${tr.emoji} ${tr.name}** is made. It has its own role and sits in the menu${welcome ? ` in <#${welcome.channelId}>` : ""} for anyone to pick. You're on it already.`;
+  }
+
+  // ───────────────────────── buttons and forms ─────────────────────────
+
+  async onButton(i: ButtonInteraction): Promise<void> {
+    const [, action, guildId, arg] = i.customId.split(":") as [string, string, string, string | undefined];
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) return void i.reply({ content: "I can't find that server anymore.", ephemeral: true });
+    const member = await guild.members.fetch(i.user.id).catch(() => null);
+    if (!member) return void i.reply({ content: "You're not in that server anymore.", ephemeral: true });
+    const tr = arg ? this.checkins.tracker(guild.id, arg) : undefined;
+    const today = this.today();
+    const base = (t: Tracker) => `${guild.id}:${i.user.id}:${t.id}:${today}`;
+
+    switch (action) {
+      case "log":
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        return void i.showModal(this.logModal(guild.id, tr));
+      case "snooze": {
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        const when = Date.now() + 3_600_000;
+        this.store.setState(`ck-snooze:${base(tr)}`, String(when));
+        return void i.update({ content: `😴 **${tr.name}**: I'll ask again ${discordTime(when, "R")}. Or reply any time.`, components: [] });
+      }
+      case "skip":
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        this.store.setState(`ck-skip:${base(tr)}`, "1");
+        return void i.update({ content: `⏭️ **${tr.name}**: skipped today. See you tomorrow.`, components: [] });
+      case "time":
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        return void i.showModal(
+          new ModalBuilder()
+            .setCustomId(`ckm:time:${guild.id}:${tr.id}`)
+            .setTitle(`When should I ask about ${tr.name}?`.slice(0, 45))
+            .addComponents(
+              new ActionRowBuilder<TextInputBuilder>().addComponents(
+                new TextInputBuilder().setCustomId("at").setLabel("Time of day").setPlaceholder("7:30am").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20),
+              ),
+            ),
+        );
+      case "where": {
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        const u = this.checkins.user(guild.id, i.user.id, tr.id);
+        if (!u) return void i.reply({ content: "Turn it on first in the welcome channel menu.", ephemeral: true });
+        const priv = !u.private;
+        this.checkins.setPrivate(guild.id, i.user.id, tr.id, priv);
+        const ch = priv ? null : await this.logChannel(guild, tr).catch(() => null);
+        await i.update({ components: [this.settingsRow(guild.id, tr, priv, ch?.name ?? tr.channel)] });
+        return void i.followUp({ content: priv ? `🔒 ${tr.name} now stays in our DMs.` : ch ? `📢 ${tr.name} now logs in <#${ch.id}>.` : "I couldn't make the channel (I need Manage Channels).", ephemeral: true });
+      }
+      case "stop":
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        await this.setItem(guild, member, trackerItem(tr), false, "button");
+        return void i.update({ components: [] });
+      case "undo": {
+        const id = Number(arg);
+        const row = this.checkins.logs(guild.id, i.user.id, null, addDays(today, -3)).find((l) => l.id === id);
+        if (!row) return void i.reply({ content: "That one's already gone.", ephemeral: true });
+        this.checkins.deleteLog(id);
+        return void i.update({ content: `↩️ Took that back. Reply with the right one when you're ready.`, components: [] });
+      }
+      case "add":
+        if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+        await i.update({ content: `${i.message.content}\n➕ Adding ${tr.emoji} **${tr.name}**…`, components: [] });
+        await this.setItem(guild, member, trackerItem(tr), true, "button");
+        return;
+      case "no":
+        return void i.update({ content: `${i.message.content}\n👍 Next week, maybe.`, components: [] });
+      case "new":
+        return void i.showModal(this.customModal(guild.id));
+      case "make":
+      case "dtime":
+      case "edit":
+      case "cancel": {
+        const draft = this.state<{ user: string; d: CustomDraft; answer: string; when: string }>(`ck-draft:${arg}`);
+        if (!draft || draft.user !== i.user.id) return void i.reply({ content: "That draft is gone. Tap ➕ in the menu to start again.", ephemeral: true });
+        if (action === "cancel") return void i.update({ content: "Okay, nothing made.", components: [] });
+        if (action === "edit") return void i.showModal(this.customModal(guild.id, { ...draft.d, answer: draft.answer, when: draft.when }));
+        if (action === "dtime") {
+          draft.d.askTime = !draft.d.askTime;
+          this.store.setState(`ck-draft:${arg}`, JSON.stringify(draft));
+          return void i.update(this.draftView(guild.id, arg!, draft.d));
+        }
+        await i.update({ content: `${describeDraft(draft.d)}\n\n✨ Making it…`, components: [] });
+        const text = await this.makeCustom(guild, member, draft.d);
+        this.store.setState(`ck-draft:${arg}`, "");
+        await i.editReply({ content: `${describeDraft(draft.d)}\n\n${text}` });
+        return;
+      }
+    }
+  }
+
+  private logModal(guildId: string, tr: Tracker): ModalBuilder {
+    const valueLabel = tr.kind === "yesno" ? "Done? (yes or no)" : tr.kind === "scale" ? "1 to 10" : tr.kind === "text" ? tr.name : `${tr.name}${tr.unit ? ` (${tr.unit})` : ""}`;
+    const rows = [
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId("value")
+          .setLabel(valueLabel.slice(0, 45))
+          .setPlaceholder(tr.kind === "yesno" ? "yes" : example(tr).replace(/ at .*$/, "").slice(0, 100))
+          .setStyle(tr.kind === "text" ? TextInputStyle.Paragraph : TextInputStyle.Short)
+          .setRequired(true)
+          .setMaxLength(tr.kind === "text" ? 500 : 40),
+      ),
+    ];
+    if (tr.askTime) {
+      rows.push(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(
+          new TextInputBuilder()
+            .setCustomId("time")
+            .setLabel(`What time${tr.timeLabel ? ` (${tr.timeLabel})` : ""}?`.slice(0, 45))
+            .setPlaceholder("7:10am · leave empty for now")
+            .setStyle(TextInputStyle.Short)
+            .setRequired(false)
+            .setMaxLength(20),
+        ),
+      );
+    }
+    return new ModalBuilder().setCustomId(`ckm:log:${guildId}:${tr.id}`).setTitle(`${tr.name} check-in`.slice(0, 45)).addComponents(...rows);
+  }
+
+  async onModal(i: ModalSubmitInteraction): Promise<void> {
+    const [, action, guildId, arg] = i.customId.split(":") as [string, string, string, string | undefined];
+    const guild = this.client.guilds.cache.get(guildId);
+    if (!guild) return void i.reply({ content: "I can't find that server anymore.", ephemeral: true });
+    const member = await guild.members.fetch(i.user.id).catch(() => null);
+    if (!member) return void i.reply({ content: "You're not in that server anymore.", ephemeral: true });
+    const field = (id: string) => {
+      try {
+        return i.fields.getTextInputValue(id) ?? "";
+      } catch {
+        return "";
+      }
+    };
+    if (action === "log") {
+      const tr = this.checkins.tracker(guild.id, arg ?? "");
+      if (!tr) return void i.reply({ content: "That check-in is gone.", ephemeral: true });
+      const time = field("time").trim();
+      const ans = parseAnswer(tr, `${field("value")}${time ? ` at ${time}` : ""}`);
+      if (time && ans.ok && !ans.clock) {
+        const c = parseTime(time) ?? findClock(time)?.clock ?? null;
+        if (c) ans.clock = { hour: c.hour, minute: c.minute };
+      }
+      if (!ans.ok) return void i.reply({ content: `${tr.emoji} ${ans.why}`, ephemeral: true });
+      // From the question itself: the question turns into the logged line, so no new message is needed.
+      if (i.isFromMessage() && this.state<AskRef>(`ck-msg:${i.message.id}`)) {
+        await i.deferUpdate();
+        await this.record(guild, i.user.id, tr, ans, "button");
+        return;
+      }
+      await i.deferReply({ ephemeral: i.inGuild() });
+      const { entry, line } = await this.record(guild, i.user.id, tr, ans, "button");
+      return void i.editReply({ content: `✅ Logged · ${line}${this.whereNote(guild, i.user.id, tr)}`, components: [this.undoRow(guild.id, entry.id)] });
+    }
+    if (action === "time") {
+      const tr = this.checkins.tracker(guild.id, arg ?? "");
+      const raw = field("at");
+      const c = parseTime(raw) ?? findClock(raw)?.clock ?? null;
+      if (!tr || !c) return void i.reply({ content: "I couldn't read that time. Try `7:30am` or `19:30`.", ephemeral: true });
+      const at = hhmm(c);
+      this.checkins.setAskAt(guild.id, i.user.id, tr.id, at);
+      return void i.reply({ content: `⏰ ${tr.emoji} **${tr.name}**: I'll ask at **${prettyTime(at)}** from now on.`, ephemeral: i.inGuild() });
+    }
+    if (action === "new") {
+      const form = { name: field("name"), emoji: field("emoji"), question: field("question"), answer: field("answer"), when: field("when") };
+      const r = draftFromForm(form);
+      if (!r.ok) return void i.reply({ content: r.why, ephemeral: i.inGuild() });
+      const draftId = `${i.user.id}-${Date.now().toString(36)}`;
+      this.store.setState(`ck-draft:${draftId}`, JSON.stringify({ user: i.user.id, d: r.draft, answer: form.answer, when: form.when }));
+      return void i.reply({ ...this.draftView(guild.id, draftId, r.draft), ephemeral: i.inGuild() });
+    }
+  }
+
+  // ───────────────────────── /checkin and /roles ─────────────────────────
+
+  async onAutocomplete(i: AutocompleteInteraction): Promise<void> {
+    const q = String(i.options.getFocused()).toLowerCase();
+    const guildId = i.guildId ?? "";
+    const sub = i.options.getSubcommand(false);
+    const mine = new Set(this.checkins.mine(guildId, i.user.id).filter((u) => u.enabled).map((u) => u.tracker_id));
+    const list = this.checkins
+      .trackers(guildId)
+      .filter((tr) => (sub === "remove" ? !tr.builtin : true))
+      .filter((tr) => !q || tr.name.toLowerCase().includes(q) || tr.id.includes(q))
+      .sort((a, b) => Number(mine.has(b.id)) - Number(mine.has(a.id)))
+      .slice(0, 25);
+    await i.respond(list.map((tr) => ({ name: `${tr.emoji} ${tr.name}${mine.has(tr.id) ? " (on)" : ""}`.slice(0, 100), value: tr.id }))).catch(() => {});
+  }
+
+  async runCommand(i: ChatInputCommandInteraction, welcomeChannel: () => Promise<string | null>): Promise<void> {
+    const guild = i.guild!;
+    const member = i.member as GuildMember;
+    if (i.commandName === "roles") {
+      await i.deferReply({ ephemeral: true });
+      const ch = await welcomeChannel();
+      if (!ch) return void i.editReply("I couldn't find or make the welcome channel (I need Manage Channels).");
+      const problems = await this.ensurePicker(guild, ch, i.options.getBoolean("repost") ?? false);
+      return void i.editReply([`🎮 The routines menu is up to date in <#${ch}>, with a role for each one.`, ...problems.map((p) => `⚠️ ${p}`)].join("\n"));
+    }
+    const sub = i.options.getSubcommand();
+    const pickTracker = () => {
+      const id = i.options.getString("what", true);
+      const tr = this.checkins.tracker(guild.id, id) ?? this.checkins.trackers(guild.id).find((x) => x.name.toLowerCase() === id.toLowerCase());
+      if (!tr) throw new Error(`I don't know a check-in called "${id}". \`/checkin list\` shows them all.`);
+      return tr;
+    };
+    switch (sub) {
+      case "log": {
+        const tr = pickTracker();
+        const value = i.options.getString("value");
+        if (!value) return void i.showModal(this.logModal(guild.id, tr));
+        const time = i.options.getString("time");
+        const ans = parseAnswer(tr, `${value}${time ? ` at ${time}` : ""}`);
+        if (!ans.ok) return void i.reply({ content: `${tr.emoji} ${ans.why}`, ephemeral: true });
+        await i.deferReply({ ephemeral: true });
+        const { entry, line } = await this.record(guild, i.user.id, tr, ans, "command");
+        return void i.editReply({ content: `✅ Logged · ${line}${this.whereNote(guild, i.user.id, tr)}`, components: [this.undoRow(guild.id, entry.id)] });
+      }
+      case "on":
+      case "off": {
+        const tr = pickTracker();
+        await i.deferReply({ ephemeral: true });
+        const text = await this.setItem(guild, member, trackerItem(tr), sub === "on", "command");
+        return void i.editReply(`${text}${sub === "on" ? "\n_I sent you a DM with the details._" : ""}`.slice(0, 1990));
+      }
+      case "time": {
+        const tr = pickTracker();
+        const raw = i.options.getString("at", true);
+        const c = parseTime(raw) ?? findClock(raw)?.clock ?? null;
+        if (!c) return void i.reply({ content: "I couldn't read that time. Try `7:30am` or `19:30`.", ephemeral: true });
+        if (!this.checkins.user(guild.id, i.user.id, tr.id)) this.checkins.setOn(guild.id, i.user.id, tr, true, this.today());
+        this.checkins.setAskAt(guild.id, i.user.id, tr.id, hhmm(c));
+        return void i.reply({ content: `⏰ ${tr.emoji} **${tr.name}**: I'll ask at **${prettyTime(hhmm(c))}**.`, ephemeral: true });
+      }
+      case "list":
+        return void i.reply({ content: this.listText(guild.id, i.user.id), ephemeral: true });
+      case "history": {
+        const tr = pickTracker();
+        const days = i.options.getInteger("days") ?? 30;
+        const view = this.historyView(guild.id, i.user.id, tr, days);
+        return void i.reply({ ...view, ephemeral: true });
+      }
+      case "new":
+        return void i.showModal(this.customModal(guild.id));
+      case "remove": {
+        const tr = pickTracker();
+        if (tr.builtin) return void i.reply({ content: "Built-in check-ins can't be removed, only switched off.", ephemeral: true });
+        const canManage = member.permissions.has(PermissionFlagsBits.ManageRoles);
+        if (tr.createdBy !== i.user.id && !canManage) return void i.reply({ content: "Only the person who made it (or someone who can manage roles) can remove it.", ephemeral: true });
+        await i.deferReply({ ephemeral: true });
+        this.checkins.removeCustom(guild.id, tr.id);
+        for (const u of this.checkins.active(guild.id).filter((x) => x.tracker_id === tr.id)) this.checkins.setOn(guild.id, u.user_id, tr, false, this.today());
+        const roleId = this.store.getState(`role:${guild.id}:t:${tr.id}`);
+        const role = roleId ? guild.roles.cache.get(roleId) : undefined;
+        if (role?.editable) await role.delete("Dodo: check-in removed").catch(() => {});
+        const welcome = this.state<PickerState>(`rolepicker:${guild.id}`);
+        if (welcome) await this.ensurePicker(guild, welcome.channelId).catch(() => {});
+        return void i.editReply(`🗑️ Removed ${tr.emoji} **${tr.name}** from the menu and its role. Logs people saved are kept.`);
+      }
+    }
+  }
+
+  private listText(guildId: string, userId: string): string {
+    const today = this.today();
+    const mine = new Map(this.checkins.mine(guildId, userId).map((u) => [u.tracker_id, u]));
+    const lines = ["📋 **Your check-ins**"];
+    const on = this.checkins.trackers(guildId).filter((tr) => mine.get(tr.id)?.enabled);
+    if (!on.length) lines.push("None yet. Pick some in the welcome channel menu, or `/checkin on`.");
+    for (const tr of on) {
+      const u = mine.get(tr.id)!;
+      const logs = this.checkins.logs(guildId, userId, tr.id, addDays(today, -60));
+      const last = logs[logs.length - 1];
+      const streak = logStreak(new Set(logs.map((l) => l.day)), today);
+      lines.push(
+        `${tr.emoji} **${tr.name}** · asks at ${prettyTime(u.ask_at)}${u.private ? " · 🔒 DMs only" : ""}${last ? ` · last: ${valueText(tr, last)} (${last.day === today ? "today" : last.day})` : ""}${streak >= 2 ? ` · 🔥 ${streak}` : ""}`,
+      );
+    }
+    const off = this.checkins.trackers(guildId).filter((tr) => !mine.get(tr.id)?.enabled);
+    if (off.length) lines.push("", `**More you can add:** ${off.map((tr) => `${tr.emoji} ${tr.name}`).join(" · ")}`, "_Tap them in the welcome channel menu, or `/checkin on`._");
+    return lines.join("\n").slice(0, 1990);
+  }
+
+  private historyView(guildId: string, userId: string, tr: Tracker, days: number) {
+    const today = this.today();
+    const logs = this.checkins.logs(guildId, userId, tr.id, addDays(today, -(days - 1)));
+    if (!logs.length) return { content: `${tr.emoji} No ${tr.name} logs in the last ${days} days.`, files: [] as AttachmentBuilder[] };
+    const daily = perDay(logs);
+    const lines = [`${tr.emoji} **${tr.name}**, last ${days} days · ${daily.length} day${daily.length === 1 ? "" : "s"} logged · 🔥 ${logStreak(new Set(logs.map((l) => l.day)), today)} in a row`];
+    const files: AttachmentBuilder[] = [];
+    if (tr.kind === "number" || tr.kind === "scale") {
+      const vals = daily.filter((l) => l.value !== null).map((l) => l.value!);
+      const unit = daily[daily.length - 1]!.unit || tr.unit;
+      lines.push(`${sparkline(vals)}  low ${Math.min(...vals)} · high ${Math.max(...vals)}${unit && unit !== "/10" ? ` ${unit}` : ""}`);
+      if (vals.length >= 2) {
+        const png = chartPng([{ label: `${tr.name}${unit ? ` (${unit})` : ""}`, points: daily.filter((l) => l.value !== null).map((l) => ({ at: l.taken_at ?? l.logged_at, value: l.value! })) }], `${tr.name}, last ${days} days`, this.hooks.timezone);
+        files.push(new AttachmentBuilder(png, { name: `${tr.id}.png` }));
+      }
+    }
+    for (const l of daily.slice(-10).reverse()) lines.push(`\`${l.day}\` ${valueText(tr, l)}${l.taken_at && tr.askTime ? ` · ${discordTime(l.taken_at, "t")}` : ""}`);
+    return { content: lines.join("\n").slice(0, 1990), files };
+  }
+
+  /** Lines for the Sunday "Your week" DM. Empty when they have no check-ins. */
+  weekText(guildId: string, userId: string, today: string): string {
+    const from = addDays(today, -6);
+    const lines: string[] = [];
+    for (const u of this.checkins.mine(guildId, userId).filter((x) => x.enabled)) {
+      const tr = this.checkins.tracker(guildId, u.tracker_id);
+      if (!tr) continue;
+      const daily = perDay(this.checkins.logs(guildId, userId, tr.id, from));
+      let extra = "";
+      if ((tr.kind === "number" || tr.kind === "scale") && daily.length) {
+        const vals = daily.filter((l) => l.value !== null).map((l) => l.value!);
+        const first = vals[0]!;
+        const last = vals[vals.length - 1]!;
+        const unit = daily[daily.length - 1]!.unit || tr.unit;
+        extra = ` · ${sparkline(vals)} ${vals.length >= 2 ? `${last - first < 0 ? "▼" : last - first > 0 ? "▲" : "="}${Math.abs(Math.round((last - first) * 10) / 10)}${unit && unit !== "/10" ? ` ${unit}` : ""} this week` : ""}`;
+      }
+      lines.push(`${tr.emoji} ${tr.name}: ${daily.length}/7 days${extra}`);
+    }
+    return lines.length ? `**Check-ins**\n${lines.join("\n")}` : "";
+  }
+
+  /** Has anyone in this server got check-ins on? (For the Sunday DM's list of people.) */
+  users(guildId: string): string[] {
+    return [...new Set(this.checkins.active(guildId).map((u) => u.user_id))];
+  }
+
+  /** The area a check-in lives in, for messages. */
+  static areaName(tr: Tracker): string {
+    return areaOf(tr.area)?.category ?? tr.area;
+  }
+}
+
+export { PLUS };
