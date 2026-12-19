@@ -5,7 +5,8 @@ import { ScreenLog, appTotals, dayFor, normalizeReading, readScreenshot, reading
 import { buildTimeline, dayBounds, dayTotals, timelineText, weekLines, type DayData } from "../src/timeline.js";
 import { countSolutions, dailyPuzzles, makeSudoku, makeWordSearch, puzzleWords, scramble, seeded } from "../src/puzzles.js";
 import { fetchWorld, parseFeed, stripHtml } from "../src/news.js";
-import { clean, dayNote, pdfFromImages, printPages, wrap, type PrintInput } from "../src/print.js";
+import { clean, dayNote, pdfFromImages, printPages, renderPage, wrap, type PrintInput } from "../src/print.js";
+import { BUNDLED_FONTS, resvgFonts } from "../src/fonts.js";
 import { barChartSvg } from "../src/charts.js";
 import { FakeBrain, addMessage, freshStore } from "./helpers.js";
 
@@ -307,7 +308,7 @@ test("the day note is written from the numbers", () => {
   assert.match(dayNote({ screenMin: null, gameMin: 0, habitsDone: 0, habitsTotal: 0, saves: 0, reminders: 0 }, []), /quiet day/);
 });
 
-test("a normal day prints on one double-sided sheet; Sundays and busy days get a second", () => {
+test("a normal day and a busy day both print on one double-sided sheet; only Sundays get a second", () => {
   const pages = printPages(printInput());
   assert.equal(pages.length, 2);
   assert.ok(pages.every((p) => p.startsWith("<svg") && p.includes('viewBox="0 0 612 792"')));
@@ -330,9 +331,33 @@ test("a normal day prints on one double-sided sheet; Sundays and busy days get a
   const busy = { ...data, saves: Array.from({ length: 70 }, (_, k) => ({ title: `Saved thing ${k}`, collection: "Ideas", emoji: "", at: bounds.from + k * 60_000 })) };
   const events = buildTimeline(busy, bounds);
   const busyPages = printPages(printInput({ events, totals: dayTotals(busy, events) }));
-  assert.equal(busyPages.length, 4);
-  assert.match(busyPages[0]!, /more on side 3/);
-  assert.match(busyPages[2]!, /Your day, continued/);
+  assert.equal(busyPages.length, 2, "a busy day never adds pages");
+  assert.match(busyPages[0]!, /Saved today · 70/);
+  assert.match(busyPages[0]!, /more\. \/timeline in Discord has every one/);
+
+  const manyGames = { ...data, games: Array.from({ length: 60 }, (_, k) => ({ game: `Game ${k}`, started_at: bounds.from + k * 20 * 60_000, ended_at: bounds.from + k * 20 * 60_000 + 15 * 60_000 })) };
+  const ge = buildTimeline(manyGames, bounds);
+  const gamePages = printPages(printInput({ events: ge, totals: dayTotals(manyGames, ge) }));
+  assert.equal(gamePages.length, 2);
+  assert.match(gamePages[0]!, /more\. \/timeline in Discord has the full day/);
+});
+
+test("the printout's fonts ship with the code, so text can't vanish on a server without system fonts", async () => {
+  const fonts = resvgFonts();
+  assert.equal(fonts.fontFiles.length, BUNDLED_FONTS.length, "every bundled font file is there");
+  assert.equal(fonts.loadSystemFonts, false, "no system fonts needed");
+  // Draw just a word and check it left ink on the page.
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60" font-family="Inter"><rect width="200" height="60" fill="#fff"/><text x="10" y="40" font-size="30" font-family="Fredoka" font-weight="700">Dodo</text></svg>`;
+  const { Resvg } = await import("@resvg/resvg-js");
+  const px = new Resvg(svg, { font: fonts }).render().pixels;
+  let dark = 0;
+  for (let i = 0; i < px.length; i += 4) if (px[i]! < 100) dark++;
+  assert.ok(dark > 200, `text was drawn (${dark} dark pixels)`);
+  const pageSvg = printPages(printInput())[0]!;
+  const { pixels } = await renderPage(pageSvg, 40);
+  let ink = 0;
+  for (let i = 0; i < pixels.length; i += 4) if (pixels[i]! < 80 && pixels[i + 1]! < 80) ink++;
+  assert.ok(ink > 500, "the front page has dark text on it");
 });
 
 test("the print pages escape what people typed", () => {

@@ -1,5 +1,6 @@
 import { Resvg } from "@resvg/resvg-js";
 import type { MetricPoint } from "./db.js";
+import { resvgFonts } from "./fonts.js";
 
 const COLORS = ["#ff6b4a", "#3d7bff", "#1fbf8f", "#b05cff", "#f5b400", "#ff4fa3"];
 
@@ -69,7 +70,7 @@ ${lines}${legend}
 }
 
 export function chartPng(series: Series[], title: string, timeZone: string): Buffer {
-  return new Resvg(chartSvg(series, title, timeZone), { font: { loadSystemFonts: true } }).render().asPng();
+  return new Resvg(chartSvg(series, title, timeZone), { font: resvgFonts() }).render().asPng();
 }
 
 export interface Bar {
@@ -128,5 +129,5 @@ ${goal}${rects}${legend}
 }
 
 export function barChartPng(bars: Bar[], title: string, opts: Parameters<typeof barChartSvg>[2] = {}): Buffer {
-  return new Resvg(barChartSvg(bars, title, opts), { font: { loadSystemFonts: true } }).render().asPng();
+  return new Resvg(barChartSvg(bars, title, opts), { font: resvgFonts() }).render().asPng();
 }
