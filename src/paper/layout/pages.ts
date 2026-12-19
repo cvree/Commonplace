@@ -6,6 +6,7 @@ import { measure, wrapText, type Face } from "../metrics.js";
 import type { FigureSpec, Issue, Listing, MainGame, Story } from "../types.js";
 import { countyMap, dodo, drawing, santaAnaMap, weatherIcon } from "./drawings.js";
 import { qrSvg } from "./qr.js";
+import { huntLabel } from "../vocab.js";
 import { circle, clip, CW, folio, H, HAIR, INK, line, M, MUTED, page, para, pencilLines, printable, rect, RULE, SHADE, SOFT, text, W, width } from "./svg.js";
 
 const BOTTOM = H - M; // 756
@@ -163,6 +164,42 @@ function flow(paragraphs: string[], w: number): Flowed {
   return { lines };
 }
 
+/**
+ * Wrap paragraphs beside a side column: lines are `w1` wide until they pass `switchY` (the column's bottom), then
+ * the rest of the text, mid-paragraph included, rewraps at the full width `w2`.
+ */
+function flowAround(paragraphs: string[], w1: number, w2: number, startY: number, switchY: number): Flowed {
+  const lines: Flowed["lines"] = [];
+  let yy = startY;
+  let wide = false;
+  paragraphs.forEach((p, i) => {
+    let rest = printable(p);
+    let first = true;
+    while (rest) {
+      if (first && i > 0) yy += LEAD * 0.45;
+      const w = wide ? w2 : w1;
+      const ls = wrapText(rest, BODY, BODY_SIZE, w);
+      if (wide) {
+        ls.forEach((t, k) => lines.push({ text: t, gap: i > 0 && first && k === 0 }));
+        yy += ls.length * LEAD;
+        break;
+      }
+      // Take lines at the narrow width until the column ends, then rewrap what's left.
+      let k = 0;
+      while (k < ls.length && yy - LEAD < switchY) {
+        lines.push({ text: ls[k]!, gap: i > 0 && first && k === 0 });
+        yy += LEAD;
+        k++;
+      }
+      if (k >= ls.length) break;
+      wide = true;
+      rest = ls.slice(k).join(" ");
+      first = k === 0 ? first : false;
+    }
+  });
+  return { lines };
+}
+
 function linesHeight(lines: Flowed["lines"]): number {
   return lines.reduce((h, l) => h + LEAD + (l.gap ? LEAD * 0.45 : 0), 0);
 }
@@ -244,7 +281,7 @@ function aside(s: Story, x: number, y: number, w: number): { svg: string; end: n
     out.push(text(kx, end + 4, s.aside.answerLine, { face: "sansSemi", size: 9.5 }));
     end += 18;
   }
-  out.push(text(x + w, end + 2, "Answer on page 4", { face: "italic", size: 8, fill: MUTED, anchor: "end" }));
+  if (s.aside.answer) out.push(text(x + w, end + 2, "Answer on page 4", { face: "italic", size: 8, fill: MUTED, anchor: "end" }));
   return { svg: out.join(""), end: end + 8 };
 }
 
@@ -260,7 +297,7 @@ function newspaper(issue: Issue): { svg: string; secondShown: boolean } {
   const colW = (CW - 18) / 2;
   const hasFig = s.figure && s.figure.kind !== "drawing";
   const figH = hasFig ? (s.figure!.kind === "bars" ? 120 : s.figure!.kind === "map" ? 150 : 96) : 0;
-  // Reflow: drop trailing paragraphs (never the first two) until the story fits the space above the listings.
+  // Reflow: drop middle paragraphs (never the first or the last) until the story fits the space above the listings.
   const listingSpace = issue.news.listings.length ? 210 : issue.news.second ? 200 : 60;
   const limit = BOTTOM - listingSpace - (s.aside ? 50 : 0) - 26;
   let paras = [...s.paragraphs];
@@ -280,7 +317,7 @@ function newspaper(issue: Issue): { svg: string; secondShown: boolean } {
     if (cols.b[0]) cols.b[0] = { ...cols.b[0], gap: false };
     const colH = Math.max(linesHeight(cols.a), linesHeight(cols.b) + (hasFig ? figH + 10 : 0));
     if (y + colH <= limit || paras.length <= 2) break;
-    paras = paras.slice(0, -1);
+    paras = dropMiddle(paras);
   }
   const a = drawLines(cols.a, M, y + 10);
   let by = y + 10;
@@ -306,7 +343,7 @@ function newspaper(issue: Issue): { svg: string; secondShown: boolean } {
   y = as.end + 6;
   // Listings, then a short second piece if there's room for it.
   let secondShown = false;
-  const floor = BOTTOM - (issue.news.brief ? 30 : 4);
+  const floor = BOTTOM - (issue.news.brief ? 44 : 4);
   if (issue.news.listings.length) {
     o.push(line(M, y, W - M, y, INK, 0.8));
     y += 8;
@@ -325,10 +362,16 @@ function newspaper(issue: Issue): { svg: string; secondShown: boolean } {
     const s2 = issue.news.second;
     const cw2 = (CW - 18) / 2;
     const hl = wrapText(printable(s2.headline), "head", 20, CW).length;
-    const f2 = flow(s2.paragraphs.slice(0, 2), cw2);
-    const half = Math.ceil(f2.lines.length / 2);
-    const need = 26 + hl * 22 + linesHeight(f2.lines.slice(0, half)) + 22;
-    if (y + need <= floor) {
+    // Try the first two paragraphs, then just the first, so a short page still gets its second piece.
+    for (const count of [3, 2, 1]) {
+      if (count > s2.paragraphs.length) continue;
+      let f2 = flow(s2.paragraphs.slice(0, count), cw2);
+      // A short piece reads better across the full width than split mid-sentence into two columns.
+      const wide = f2.lines.length <= 5;
+      if (wide) f2 = flow(s2.paragraphs.slice(0, count), CW);
+      const half = wide ? f2.lines.length : Math.ceil(f2.lines.length / 2);
+      const need = 26 + hl * 22 + linesHeight(f2.lines.slice(0, half)) + 24;
+      if (y + need > floor) continue;
       secondShown = true;
       o.push(line(M, y, W - M, y, INK, 0.8));
       o.push(text(M, y + 20, `ALSO  ·  ${s2.kicker}`, { face: "kicker", size: 10.5, tracking: 0.4 }));
@@ -339,15 +382,18 @@ function newspaper(issue: Issue): { svg: string; secondShown: boolean } {
       const a2 = drawLines(f2.lines.slice(0, half), M, h2.end + 6);
       const b2 = drawLines(l2, M + cw2 + 18, h2.end + 6);
       o.push(a2.svg, b2.svg);
-      const cr2 = s2.sources[0] ? `${s2.sources[0].name}${s2.paragraphs.length > 2 ? "  ·  the full story is in the QR link" : ""}` : "";
-      if (cr2 && s2.qr) o.push(text(M, Math.max(a2.end, b2.end) + 4, s2.sources[0]!.name, { face: "sansSemi", size: 8.5 }));
+      if (s2.sources[0]) o.push(text(M, Math.max(a2.end, b2.end) + 6, s2.sources[0].name, { face: "sansSemi", size: 8.5 }));
+      break;
     }
   }
   if (issue.news.brief) {
-    o.push(line(M, BOTTOM - 22, W - M, BOTTOM - 22, HAIR, 0.6));
     const label = "CSUCI ESPORTS · CLUB IDEA";
-    o.push(text(M, BOTTOM - 6, label, { face: "kicker", size: 10, tracking: 0.4 }));
-    o.push(text(M + width(label, "kicker", 10, 0.4) + 10, BOTTOM - 6, clip(issue.news.brief.line, BODY, 9.5, CW - width(label, "kicker", 10, 0.4) - 10), { face: BODY, size: 9.5 }));
+    const lx = M + width(label, "kicker", 10, 0.4) + 10;
+    const bl = wrapText(printable(issue.news.brief.line), BODY, 9.5, W - M - lx).slice(0, 2);
+    const top = BOTTOM - 8 - bl.length * 12.5;
+    o.push(line(M, top, W - M, top, HAIR, 0.6));
+    o.push(text(M, top + 15, label, { face: "kicker", size: 10, tracking: 0.4 }));
+    bl.forEach((t, i) => o.push(text(lx, top + 15 + i * 12.5, t, { face: BODY, size: 9.5 })));
   }
   return { svg: page(o.join("")), secondShown };
 }
@@ -391,36 +437,59 @@ function discover(issue: Issue): string {
   const o: string[] = [folio(s.kicker, 3)];
   const figW = 186;
   const textW = CW - figW - 18;
-  let y = M + 56;
-  const h = headline(s, M, y, textW, 29);
-  o.push(h.svg);
-  y = h.end + 4;
+  const y0 = M + 56;
+  let h = headline(s, M, y0, textW, 29);
+  let y = h.end + 4;
   const huntTop = 430;
-  let paras = [...s.paragraphs];
-  let f = flow(paras, textW);
-  while (y + 10 + linesHeight(f.lines) > huntTop - (s.aside ? 46 : 16) && paras.length > 2) {
-    paras = paras.slice(0, -1);
-    f = flow(paras, textW);
-  }
-  const body = drawLines(f.lines, M, y + 10);
-  o.push(body.svg);
-  // Figure column.
+  // Figure column first, so we know whether the aside fits under it and frees room for the whole story.
+  const col: string[] = [];
   const fx = W - M - figW;
   let fy = M + 40;
   if (s.figure) {
-    const fh = s.figure.kind === "drawing" ? 170 : s.figure.kind === "bars" ? 130 : 110;
-    o.push(figureSvg(s.figure, fx, fy, figW, fh));
+    const fh = s.figure.kind === "drawing" ? 146 : s.figure.kind === "bars" ? 130 : 104;
+    col.push(figureSvg(s.figure, fx, fy, figW, fh));
     fy += fh + 10;
   }
-  if (s.qr) {
-    o.push(qrSvg(s.qr.url, fx, fy, 54));
-    o.push(para(fx + 58, fy + 22, figW - 58, s.qr.label, { face: "sansSemi", size: 9, leading: 11.5 }).svg);
-    fy += 62;
-  }
+  // QR with its label and the source beside it, so the column ends early and the story can widen below it.
   const src = s.sources.map((x) => x.name).join(" / ");
-  o.push(para(fx, fy + 10, figW, src, { face: "sansSemi", size: 8, leading: 10, fill: SOFT }).svg);
-  const as = aside(s, M, Math.min(body.end + 2, huntTop - 46), textW);
-  o.push(as.svg);
+  if (s.qr) {
+    col.push(qrSvg(s.qr.url, fx, fy, 54));
+    const lab = para(fx + 60, fy + 14, figW - 60, s.qr.label, { face: "sansSemi", size: 9, leading: 11.5 });
+    const sp = para(fx + 60, fy + 16 + lab.height, figW - 60, src, { face: "sans", size: 8, leading: 10, fill: SOFT });
+    col.push(lab.svg, sp.svg);
+    fy += Math.max(58, 16 + lab.height + sp.height) + 8;
+  } else {
+    const sp = para(fx, fy + 10, figW, src, { face: "sansSemi", size: 8, leading: 10, fill: SOFT });
+    col.push(sp.svg);
+    fy += 10 + sp.height + 8;
+  }
+  const sideAside = s.aside ? aside(s, fx, fy, figW) : null;
+  const asideInColumn = Boolean(sideAside && sideAside.end <= huntTop - 14);
+  if (asideInColumn) col.push(sideAside!.svg);
+  o.push(col.join(""));
+
+  // The body wraps beside the figure column, then runs full width beneath it.
+  const colBottom = asideInColumn ? sideAside!.end : fy;
+  let startY = y + 10;
+  const asideH = s.aside && !asideInColumn ? aside(s, M, 0, CW).end : 0;
+  let paras = [...s.paragraphs];
+  let f = flowAround(paras, textW, CW, startY, colBottom);
+  const over = () => Math.max(startY + linesHeight(f.lines), colBottom + 4) > huntTop - 8 - asideH;
+  // Too long: drop the dek before any paragraph (it only summarizes), then middle paragraphs.
+  if (over() && s.dek) {
+    h = headline({ ...s, dek: undefined }, M, y0, textW, 29);
+    y = h.end + 4;
+    startY = y + 10;
+    f = flowAround(paras, textW, CW, startY, colBottom);
+  }
+  while (over() && paras.length > 2) {
+    paras = dropMiddle(paras);
+    f = flowAround(paras, textW, CW, startY, colBottom);
+  }
+  o.push(h.svg);
+  const body = drawLines(f.lines, M, startY);
+  o.push(body.svg);
+  if (s.aside && !asideInColumn) o.push(aside(s, M, Math.min(Math.max(body.end, colBottom + 4), huntTop - 8 - asideH), CW).svg);
   // Word hunt.
   y = huntTop;
   o.push(line(M, y - 8, W - M, y - 8, INK, 0.8));
@@ -465,8 +534,8 @@ function discover(issue: Issue): string {
       ly += d.height + 2;
     });
   } else {
-    const saved = hunt.entries.filter((e) => e.saved).map((e) => e.term);
-    const other = hunt.entries.filter((e) => !e.saved).map((e) => e.term);
+    const saved = hunt.entries.filter((e) => e.saved).map((e) => huntLabel(e.term, e.token));
+    const other = hunt.entries.filter((e) => !e.saved).map((e) => huntLabel(e.term, e.token));
     if (saved.length) {
       o.push(text(lx, ly + 6, "From your saves", { face: "head", size: 14 }));
       ly += 22;
@@ -521,14 +590,14 @@ function mainGame(g: MainGame, y: number): { svg: string; end: number } {
     case "macros": {
       o.push(text(M, y, "FOOD & SERVING", { face: "sansBold", size: 8.5 }), text(352, y, "PROTEIN (g)", { face: "sansBold", size: 8.5 }), text(470, y, "CALORIES", { face: "sansBold", size: 8.5 }));
       o.push(line(M, y + 6, W - M, y + 6, INK, 0.6));
-      y += 24;
+      y += 22;
       b.foods.forEach((f, i) => {
         o.push(text(M, y, String(i + 1), { face: "sansBold", size: 9.5 }));
         const name = printable(f.name);
         o.push(text(M + 16, y, name, { face: BODY, size: 10 }));
         o.push(text(M + 16 + width(name, BODY, 10) + 6, y, clip(`· ${f.serving}`, "sans", 8.5, 330 - 16 - width(name, BODY, 10) - 10), { face: "sans", size: 8.5, fill: SOFT }));
         o.push(line(352, y + 2, 440, y + 2, RULE, 0.6), line(470, y + 2, W - M, y + 2, RULE, 0.6));
-        y += 21;
+        y += 19.5;
       });
       return { svg: o.join(""), end: y - 6 };
     }
@@ -641,7 +710,7 @@ function scratch(issue: Issue): { svg: string; scenes: number; quote: boolean } 
   y += intro.height + 10;
   const mg = mainGame(g, y);
   o.push(mg.svg);
-  y = mg.end + 14;
+  y = mg.end + 10;
   o.push(line(M, y, W - M, y, INK, 0.8));
 
   // Fold block: measure first, so the games above know how much room they have.
@@ -651,7 +720,7 @@ function scratch(issue: Issue): { svg: string; scenes: number; quote: boolean } 
 
   // Middle row: conversions + math (left), grammar (right).
   const cw = (CW - 22) / 2;
-  const top = y + 24;
+  const top = y + 22;
   let ly = top;
   o.push(text(M, ly, sp.conversions.title, { face: "head", size: 17 }));
   ly += 14;
@@ -679,8 +748,7 @@ function scratch(issue: Issue): { svg: string; scenes: number; quote: boolean } 
   // Grammar.
   const gx = M + cw + 22;
   let gy = top;
-  o.push(line(gx - 11, top - 14, gx - 11, Math.max(ly, top + 200), HAIR, 0.6));
-  o.push(text(gx, gy, sp.grammar.title, { face: "head", size: 17 }));
+    o.push(text(gx, gy, sp.grammar.title, { face: "head", size: 17 }));
   gy += 14;
   o.push(text(gx, gy, "Underline the adjective. Circle the adverb.", { face: "italic", size: 8.8, fill: SOFT }));
   gy += 22;
@@ -697,16 +765,17 @@ function scratch(issue: Issue): { svg: string; scenes: number; quote: boolean } 
     o.push(d.svg);
     gy += d.height + 7;
   }
-  y = Math.max(ly, gy) + 6;
+  y = Math.max(ly, gy) + 2;
+  o.push(line(gx - 11, top - 14, gx - 11, y - 6, HAIR, 0.6));
   o.push(line(M, y, W - M, y, INK, 0.8));
-  y += 24;
+  y += 22;
 
   // Which word fits? Drop scenes (and then the quote) before shrinking anything.
   const scenes = [...sp.wordFit.scenes];
-  const sceneH = (s: (typeof scenes)[number]) => measureLines(s.scene, CW - 18, 10.2) * 13 + 17;
+  const sceneH = (s: (typeof scenes)[number]) => measureLines(s.scene, CW - 18, 10.2) * 13 + 16;
   const quoteH = sp.quote ? measureLines(`“${sp.quote.text}”`, CW - 40, 10) * 13 + 14 : 0;
   let useQuote = Boolean(sp.quote);
-  const room = () => foldTop - 10 - y - 20 - scenes.reduce((h, s) => h + sceneH(s), 0) - (useQuote ? quoteH : 0);
+  const room = () => foldTop - 6 - y - 18 - scenes.reduce((h, s) => h + sceneH(s), 0) - (useQuote ? quoteH : 0);
   if (room() < 0) useQuote = false;
   while (room() < 0 && scenes.length > 2) scenes.pop();
   o.push(text(M, y, sp.wordFit.title, { face: "head", size: 17 }), text(W - M, y, "Circle one answer per scene.", { face: "italic", size: 8.8, fill: SOFT, anchor: "end" }));
@@ -722,7 +791,7 @@ function scratch(issue: Issue): { svg: string; scenes: number; quote: boolean } 
       o.push(text(cx, y, "ABC"[k]!, { face: "sansBold", size: 9 }), text(cx + 11, y, c, { face: "sansSemi", size: 9 }));
       cx += width(lab, "sansSemi", 9) + 26;
     });
-    y += 16;
+    y += 15;
   });
   if (useQuote && sp.quote) {
     y += 2;
@@ -790,4 +859,13 @@ export function fitIssue(issue: Issue): Issue {
 /** All four pages as SVG, for an issue that has been through fitIssue. Always exactly four. */
 export function paperPages(issue: Issue): string[] {
   return [planner(issue), newspaper(issue).svg, discover(issue), scratch(issue).svg];
+}
+
+/**
+ * Shorten a story by one paragraph without losing its ending: the last paragraph usually carries the limit or
+ * the open question, which the spec wants kept. Drops the second-to-last paragraph; never the first.
+ */
+export function dropMiddle(paras: string[]): string[] {
+  if (paras.length <= 2) return paras.slice(0, 1);
+  return [...paras.slice(0, -2), paras[paras.length - 1]!];
 }

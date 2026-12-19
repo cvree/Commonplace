@@ -51,7 +51,7 @@ export function makeMacros(rnd: Rnd, f: Freshness | null): GameResult | null {
   for (const x of rest) if (picked.length < 6 && !picked.includes(x)) picked.push(x);
   if (picked.length < 6) return null;
   const foods = shuffle(rnd, picked.slice(0, 6));
-  const answer = foods.map((x, i) => `${i + 1} ${roundProtein(x.protein)} g / ${roundKcal(x.kcal)}`).join("   ");
+  const answer = foods.map((x, i) => `${i + 1}) ${roundProtein(x.protein)} g, ${roundKcal(x.kcal)} kcal`).join(" · ");
   return {
     game: {
       type: "macros",

@@ -3,8 +3,9 @@
 // limit, and cites where it comes from. None of them pretends to be news: they carry no "today" or "this week".
 // Topic ids feed the freshness ledger (30-day suppression), so the reserve rotates instead of repeating.
 import type { Story } from "./types.js";
+import { MORE_STORIES } from "./stories-more.js";
 
-export const RESERVE: Story[] = [
+const BASE: Story[] = [
   {
     id: "octopus-taste-touch",
     subject: "marine",
@@ -301,6 +302,8 @@ export const RESERVE: Story[] = [
     angle: "origin",
   },
 ];
+
+export const RESERVE: Story[] = [...BASE, ...MORE_STORIES];
 
 export function reserveById(id: string): Story | undefined {
   return RESERVE.find((s) => s.id === id);

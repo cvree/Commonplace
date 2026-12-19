@@ -88,24 +88,45 @@ function subjectScore(s: Story, texts: string[]): { score: number; hits: string[
   return { score: Math.min(2, hits.length * 0.7), hits };
 }
 
+/** Hidden messages for the word hunt, keyed by the page-3 story so the hint always matches what's printed. */
 const HUNT_MESSAGES: Record<string, { word: string; hint: string }[]> = {
   default: [
     { word: "CURIOUS", hint: "How Dodo hopes you wake up." },
     { word: "PENCIL", hint: "You're probably holding one." },
     { word: "SUNRISE", hint: "It happened before you read this." },
   ],
-  marine: [{ word: "KELP", hint: "It grows in underwater forests off California." }, { word: "TIDAL", hint: "Grunion live by it." }],
-  wildlife: [{ word: "BLUBBER", hint: "What keeps an elephant seal warm." }],
-  behavior: [{ word: "EFFORT", hint: "What makes a thing feel like yours." }],
-  biotech: [{ word: "GLOW", hint: "What GFP does under blue light." }],
-  space: [{ word: "MARIA", hint: "The dark patches on the Moon." }],
-  music: [{ word: "CHORUS", hint: "The part that gets stuck." }],
-  language: [{ word: "OKAY", hint: "The word with a joke inside." }],
-  earth: [{ word: "GUSTY", hint: "Santa Ana days are." }],
-  making: [{ word: "NOZZLE", hint: "Where the hot plastic comes out." }],
-  fitness: [{ word: "STRIDE", hint: "One step of a run." }],
-  food: [{ word: "ALDEHYDE", hint: "The soapy molecule." }],
-  ai: [{ word: "PIXEL", hint: "What the patch changed." }],
+  "octopus-taste-touch": [{ word: "SUCKER", hint: "What an octopus tastes with." }],
+  "elephant-seal-sleep": [{ word: "BLUBBER", hint: "What keeps an elephant seal warm." }],
+  "ikea-effect": [{ word: "EFFORT", hint: "What makes a thing feel like yours." }],
+  "gfp-jellyfish": [{ word: "GLOW", hint: "What GFP does under blue light." }],
+  "moon-one-face": [{ word: "MARIA", hint: "The dark patches on the Moon." }],
+  earworms: [{ word: "CHORUS", hint: "The part that gets stuck." }],
+  "ok-origin": [{ word: "OKAY", hint: "The word with a joke inside." }],
+  "santa-ana-heat": [{ word: "GUSTY", hint: "Santa Ana days are." }],
+  "print-layers": [{ word: "NOZZLE", hint: "Where the hot plastic comes out." }],
+  "runners-high": [{ word: "STRIDE", hint: "One step of a run." }],
+  "cilantro-soap": [{ word: "SOAPY", hint: "How cilantro tastes to some people." }],
+  "adversarial-patch": [{ word: "PIXEL", hint: "What the patch changed." }],
+  grunion: [{ word: "TIDAL", hint: "Grunion live by it." }],
+  "forgetting-curve": [{ word: "REVIEW", hint: "What flattens the curve." }],
+  "camel-corps": [{ word: "DESERT", hint: "Where the camels were sent." }],
+  "noise-canceling": [{ word: "QUIET", hint: "What two opposite waves make." }],
+  "western-monarchs": [{ word: "GROVE", hint: "Where monarchs spend the winter." }],
+  "tardigrades-space": [{ word: "MOSS", hint: "Where water bears often live." }],
+  "waggle-dance": [{ word: "HIVE", hint: "Where the dance happens." }],
+  "mpemba-effect": [{ word: "FREEZE", hint: "What the hot mix did first." }],
+  "open-label-placebo": [{ word: "SUGAR", hint: "What the honest pills were like." }],
+  "golden-record": [{ word: "VOYAGER", hint: "The probes that carry the record." }],
+  "seed-vault": [{ word: "ARCTIC", hint: "Where the backup seeds are kept." }],
+  bristlecone: [{ word: "RINGS", hint: "How a tree's age is counted." }],
+  "sourdough-microbes": [{ word: "YEAST", hint: "It makes the dough rise." }],
+  "taxi-hippocampus": [{ word: "ROUTES", hint: "What cab drivers memorize." }],
+  "kelp-urchins": [{ word: "URCHIN", hint: "It mowed down the kelp." }],
+  "tetris-dreams": [{ word: "BLOCKS", hint: "What sleepers saw falling." }],
+  "chili-birds": [{ word: "SEEDS", hint: "What birds carry away whole." }],
+  "alphazero-chess": [{ word: "PAWNS", hint: "It pushed these boldly." }],
+  "island-fox": [{ word: "ISLAND", hint: "The fox lives only on one." }],
+  "mere-exposure": [{ word: "FAMILIAR", hint: "What starts to feel likable." }],
 };
 
 /** Ambitious new terms drawn from the day's stories, for the hunt and the fit game. */
@@ -123,6 +144,20 @@ const STORY_TERMS: Record<string, Term[]> = {
   "print-layers": [{ key: "anisotropy", term: "Anisotropy", definition: "Being stronger in one direction than another", saved: false }],
   "santa-ana-heat": [{ key: "adiabatic", term: "Adiabatic", definition: "Changing temperature without heat added or removed", saved: false }],
   "forgetting-curve": [{ key: "spacing effect", term: "Spacing effect", definition: "Learning lasts longer when reviews are spread out", saved: false }],
+  "western-monarchs": [{ key: "overwinter", term: "Overwinter", definition: "To spend the winter somewhere", saved: false }],
+  "mere-exposure": [{ key: "mere exposure effect", term: "Mere exposure effect", definition: "Liking things more just from seeing them often", saved: false }],
+  "tardigrades-space": [{ key: "cryptobiosis", term: "Cryptobiosis", definition: "A state where metabolism nearly stops", saved: false }],
+  "waggle-dance": [{ key: "forager", term: "Forager", definition: "An animal that searches for food", saved: false }],
+  "open-label-placebo": [{ key: "placebo", term: "Placebo", definition: "A treatment with no active ingredient", saved: false }],
+  "seed-vault": [{ key: "genebank", term: "Genebank", definition: "A store of seeds or genetic material", saved: false }],
+  bristlecone: [{ key: "dendrochronology", term: "Dendrochronology", definition: "Dating events with tree rings", saved: false }],
+  "sourdough-microbes": [{ key: "microbiome", term: "Microbiome", definition: "The community of microbes living somewhere", saved: false }],
+  "taxi-hippocampus": [{ key: "hippocampus", term: "Hippocampus", definition: "A brain region for memory and navigation", saved: false }],
+  "kelp-urchins": [{ key: "keystone species", term: "Keystone species", definition: "One species an ecosystem depends on", saved: false }],
+  "tetris-dreams": [{ key: "hypnagogic", term: "Hypnagogic", definition: "Happening as you fall asleep", saved: false }],
+  "chili-birds": [{ key: "capsaicin", term: "Capsaicin", definition: "The molecule that makes chilies hot", saved: false }],
+  "alphazero-chess": [{ key: "self play", term: "Self-play", definition: "Learning by playing against yourself", saved: false }],
+  "island-fox": [{ key: "endemic", term: "Endemic", definition: "Found naturally in only one place", saved: false }],
 };
 const BIO_TERMS: Term[] = ["allele", "genome", "plasmid", "enzyme", "codon", "ribosome", "mitosis", "osmosis", "antibody", "isotope", "catalyst", "neuron", "synapse", "photon"].map((w) => ({ key: w, term: w[0]!.toUpperCase() + w.slice(1), saved: false }));
 
@@ -249,7 +284,7 @@ export function planIssue(inp: PaperInputs): Issue {
     entries.push({ token: tok, term: t.term, clue: t.definition, saved: t.saved });
     if (entries.length >= 12) break;
   }
-  const msgBank = HUNT_MESSAGES[p3Story.subject] ?? HUNT_MESSAGES.default!;
+  const msgBank = HUNT_MESSAGES[p3Story.id] ?? HUNT_MESSAGES.default!;
   const msg = msgBank[Math.floor(rnd() * msgBank.length)]!;
   const withDefs = entries.filter((e) => e.clue);
   const questions = withDefs.slice(0, 3).map((e) => ({ q: e.clue!.replace(/\.$/, ""), a: e.term }));
@@ -275,6 +310,8 @@ export function planIssue(inp: PaperInputs): Issue {
   for (const t of fitPool) {
     if (scenes.length >= 4) break;
     if (scenes.some((s) => termKey(s.term) === t.key)) continue;
+    // Don't give away a "Can you name it?" answer on page 3 (review words are the exception: seeing them twice is the point).
+    if (!review.includes(t.key) && questions.some((q) => termKey(q.a) === t.key)) continue;
     const sc = sceneFor(t, saved, rnd, recentScenes);
     if (!sc) continue;
     // Vary the correct letter: no letter more than twice.
@@ -316,8 +353,8 @@ export function planIssue(inp: PaperInputs): Issue {
   }
 
   // ── The fold: every answer, away from its question. ──
-  if (p2Story.aside) fold.push({ label: "Page 2", text: p2Story.aside.answer });
-  if (p3Story.aside) fold.push({ label: "Page 3", text: p3Story.aside.answer });
+  if (p2Story.aside?.answer) fold.push({ label: "Page 2", text: p2Story.aside.answer });
+  if (p3Story.aside?.answer) fold.push({ label: "Page 3", text: p3Story.aside.answer });
   const huntBits: string[] = [];
   if (hunt.questions.length && hunt.mode !== "definitions") huntBits.push(hunt.questions.map((q, i) => `${i + 1} ${q.a}`).join(" · "));
   if (hunt.mode === "message" && hunt.message) huntBits.push(`Hidden word ${hunt.message}`);

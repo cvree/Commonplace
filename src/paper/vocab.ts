@@ -70,6 +70,16 @@ export function huntToken(term: string, maxLen: number): string | null {
   return fit[0] ?? null;
 }
 
+/** How a term is listed beside the grid: when only one word of a phrase is hidden, that word is in capitals. */
+export function huntLabel(term: string, token: string): string {
+  const letters = term.toUpperCase().normalize("NFD").replace(/[^A-Z]/g, "");
+  if (letters === token) return term;
+  return term
+    .split(/(\s+)/)
+    .map((w) => (w.toUpperCase().normalize("NFD").replace(/[^A-Z]/g, "") === token ? w.toUpperCase() : w.toLowerCase()))
+    .join("");
+}
+
 // ───────── spaced review ─────────
 
 /** Days after a miss when a word comes back (with a different scene). */

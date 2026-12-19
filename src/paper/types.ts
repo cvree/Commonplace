@@ -98,7 +98,7 @@ export interface Story {
   dek?: string;
   paragraphs: string[];
   /** An optional thing to guess, notice or try. Its answer goes in the fold. */
-  aside?: { title: string; prompt: string; answerLine?: string; answer: string };
+  aside?: { title: string; prompt: string; answerLine?: string; answer?: string };
   figure?: FigureSpec;
   sources: Source[];
   /** A QR target worth scanning and its label. */
