@@ -1,0 +1,386 @@
+// Issue planning: rank candidates, pick what fills each page, check the games, and build the answer key. Pure and
+// deterministic: the same inputs and ledger give the same issue (the shuffle is keyed by guild, recipient, plan
+// date, edition version and content history). Layout happens later, from the typed Issue this returns.
+import { seeded } from "../puzzles.js";
+import { addDays } from "../life/schedule.js";
+import { apDate, dateLine, daysBetween, weekdayName } from "./dates.js";
+import { clubIdea, pickListings, type EventCandidate } from "./events.js";
+import { Freshness, pickGameType } from "./freshness.js";
+import { comingUp, openTasks, scheduleRows, type Commitment } from "./commitments.js";
+import { allItems, plannerGoals, rankGoals, type GoalSheet } from "./goals.js";
+import { makeConversions } from "./games/conversions.js";
+import { makeGrammar } from "./games/grammar.js";
+import { makeMainGame } from "./games/main.js";
+import { makeMath } from "./games/math.js";
+import { pickQuote, type QuoteSource } from "./quotes.js";
+import { RESERVE } from "./stories.js";
+import type { LedgerRow } from "./store.js";
+import type { IssueDates } from "./dates.js";
+import { EDITION_VERSION, type Evidence, type FoldAnswer, type Forecast, type HuntMode, type Issue, type LedgerItem, type Story, type Subject, type WordFitScene, type WordHuntEntry } from "./types.js";
+import { huntToken, letter, pickTerms, sceneFor, SCENES, termKey, type QuizRecord, type Term } from "./vocab.js";
+import { makeHunt } from "./wordhunt.js";
+
+export interface SavedSignal {
+  text: string;
+  messageId: string;
+  channelId: string;
+  role: string;
+  createdAt: number;
+}
+
+export interface PaperInputs {
+  guildId: string;
+  userId: string;
+  dates: IssueDates;
+  place: string;
+  forecast: Forecast[];
+  goals: { current: GoalSheet | null; previous: GoalSheet | null; messageId?: string | null; channelId?: string | null };
+  commitments: Commitment[];
+  habitSummary: { done: number; total: number; day: string } | null;
+  /** An older save worth rediscovering (title only; the planner prints it in quotes). */
+  rediscovered: { title: string; messageId: string; channelId: string; createdAt: number } | null;
+  /** Sunday only: one verified weekly trend, or null to print the reflection prompt. */
+  weekTrend: string | null;
+  vocab: Term[];
+  quizHistory: QuizRecord[];
+  quotes: QuoteSource[];
+  /** A verified current story (news.ts), or null. */
+  news: Story | null;
+  /** Saves from interest channels (science, videos, AI school, tastes): their text is used locally for ranking. */
+  signals: SavedSignal[];
+  events: EventCandidate[];
+  club: { daysSinceLast: number | null; usedIds: string[]; enabled: boolean };
+  ledger: LedgerRow[];
+  feedback: { item: string; value: string }[];
+  sampleNote?: string;
+}
+
+// Subject words used to match goals and saves to stories.
+const SUBJECT_WORDS: Record<Subject, string[]> = {
+  marine: ["ocean", "marine", "fish", "octopus", "whale", "kelp", "sea", "coast", "tide"],
+  biotech: ["biotech", "gene", "dna", "protein", "cell", "lab", "crispr", "research", "biolog"],
+  health: ["health", "sleep", "skin", "body"],
+  wildlife: ["wildlife", "animal", "bird", "seal", "fox", "nature"],
+  behavior: ["psycholog", "behavior", "habit", "effect", "bias", "room", "confiden", "memory", "motivation"],
+  technology: ["tech", "device", "product", "headphone", "engineer"],
+  music: ["music", "song", "band", "concert"],
+  history: ["history", "1800", "war", "army"],
+  language: ["word", "vocab", "language", "etymolog"],
+  fitness: ["gym", "workout", "run", "lift", "effort", "fitness"],
+  food: ["food", "cook", "recipe", "taste", "macro"],
+  ai: ["ai", "model", "neural", "machine learning", "llm"],
+  making: ["make", "build", "3d", "print", "diy", "fabricat", "prototype", "physical"],
+  space: ["space", "moon", "planet", "star", "nasa"],
+  earth: ["weather", "wind", "fire", "earthquake", "climate"],
+  world: [],
+  local: [],
+};
+
+function subjectScore(s: Story, texts: string[]): { score: number; hits: string[] } {
+  const words = SUBJECT_WORDS[s.subject] ?? [];
+  const storyWords = `${s.headline} ${s.dek ?? ""} ${s.id.replace(/-/g, " ")}`.toLowerCase();
+  const hits: string[] = [];
+  for (const t of texts) {
+    const lower = t.toLowerCase();
+    if (words.some((w) => new RegExp(`\\b${w}`).test(lower))) hits.push(t);
+    else if (lower.split(/\W+/).filter((w) => w.length >= 6).some((w) => storyWords.includes(w))) hits.push(t);
+  }
+  return { score: Math.min(2, hits.length * 0.7), hits };
+}
+
+const HUNT_MESSAGES: Record<string, { word: string; hint: string }[]> = {
+  default: [
+    { word: "CURIOUS", hint: "How Dodo hopes you wake up." },
+    { word: "PENCIL", hint: "You're probably holding one." },
+    { word: "SUNRISE", hint: "It happened before you read this." },
+  ],
+  marine: [{ word: "KELP", hint: "It grows in underwater forests off California." }, { word: "TIDAL", hint: "Grunion live by it." }],
+  wildlife: [{ word: "BLUBBER", hint: "What keeps an elephant seal warm." }],
+  behavior: [{ word: "EFFORT", hint: "What makes a thing feel like yours." }],
+  biotech: [{ word: "GLOW", hint: "What GFP does under blue light." }],
+  space: [{ word: "MARIA", hint: "The dark patches on the Moon." }],
+  music: [{ word: "CHORUS", hint: "The part that gets stuck." }],
+  language: [{ word: "OKAY", hint: "The word with a joke inside." }],
+  earth: [{ word: "GUSTY", hint: "Santa Ana days are." }],
+  making: [{ word: "NOZZLE", hint: "Where the hot plastic comes out." }],
+  fitness: [{ word: "STRIDE", hint: "One step of a run." }],
+  food: [{ word: "ALDEHYDE", hint: "The soapy molecule." }],
+  ai: [{ word: "PIXEL", hint: "What the patch changed." }],
+};
+
+/** Ambitious new terms drawn from the day's stories, for the hunt and the fit game. */
+const STORY_TERMS: Record<string, Term[]> = {
+  "octopus-taste-touch": [{ key: "chemotactile", term: "Chemotactile", definition: "Sensing chemicals by touch", saved: false }, { key: "receptor", term: "Receptor", definition: "A molecule that responds to a specific signal", saved: false }],
+  "elephant-seal-sleep": [{ key: "unihemispheric", term: "Unihemispheric", definition: "Involving one half of the brain", saved: false }],
+  "ikea-effect": [{ key: "ikea effect", term: "IKEA effect", definition: "Valuing things more because you built them", saved: false }],
+  "gfp-jellyfish": [{ key: "fluorescence", term: "Fluorescence", definition: "Giving off light after absorbing light", saved: false }],
+  "runners-high": [{ key: "endocannabinoid", term: "Endocannabinoid", definition: "A cannabis-like molecule the body makes itself", saved: false }],
+  "moon-one-face": [{ key: "libration", term: "Libration", definition: "The Moon's apparent wobble", saved: false }],
+  "earworms": [{ key: "earworm", term: "Earworm", definition: "A tune that replays in your head", saved: false }],
+  "ok-origin": [{ key: "etymology", term: "Etymology", definition: "The history of a word", saved: false }],
+  "cilantro-soap": [{ key: "aldehyde", term: "Aldehyde", definition: "A class of molecules with a soapy smell", saved: false }],
+  "adversarial-patch": [{ key: "adversarial", term: "Adversarial", definition: "Designed to fool a system", saved: false }],
+  "print-layers": [{ key: "anisotropy", term: "Anisotropy", definition: "Being stronger in one direction than another", saved: false }],
+  "santa-ana-heat": [{ key: "adiabatic", term: "Adiabatic", definition: "Changing temperature without heat added or removed", saved: false }],
+  "forgetting-curve": [{ key: "spacing effect", term: "Spacing effect", definition: "Learning lasts longer when reviews are spread out", saved: false }],
+};
+const BIO_TERMS: Term[] = ["allele", "genome", "plasmid", "enzyme", "codon", "ribosome", "mitosis", "osmosis", "antibody", "isotope", "catalyst", "neuron", "synapse", "photon"].map((w) => ({ key: w, term: w[0]!.toUpperCase() + w.slice(1), saved: false }));
+
+export function planIssue(inp: PaperInputs): Issue {
+  const d = inp.dates;
+  const seed = `${inp.guildId}:${inp.userId}:${d.planDate}:${EDITION_VERSION}:${inp.ledger.length}`;
+  const rnd = seeded(seed);
+  const f = new Freshness(inp.ledger, d.planDate);
+  const evidence: Evidence[] = [];
+  const ledger: LedgerItem[] = [];
+  const privateKey: Issue["privateKey"] = [];
+  const manifest: Issue["manifest"] = [];
+  const fold: FoldAnswer[] = [];
+  const less = new Set(inp.feedback.filter((x) => x.value === "less" || x.value === "knew" || x.value === "wrong" || x.value === "hide").map((x) => x.item));
+  const more = new Set(inp.feedback.filter((x) => x.value === "more" || x.value === "useful").map((x) => x.item));
+
+  // ── Stories: news (verified) + fresh reserve, ranked by goals, saves, novelty and diversity. ──
+  const goalTexts = [...(inp.goals.current ? allItems(inp.goals.current).map((i) => i.text) : [])];
+  const saveTexts = [...inp.signals.map((s) => s.text), ...inp.vocab.filter((v) => v.saved).map((v) => `${v.term} ${v.definition ?? ""}`)];
+  const recentSubjects = new Set(f.recent("subject", 6).map((r) => r.key));
+  const yesterdaySubjects = new Set(f.yesterday("subject"));
+  const yesterdayAngles = new Set(f.yesterday("angle"));
+  const yesterdayFigures = new Set(f.yesterday("figure"));
+  const candidates = RESERVE.filter((s) => f.fresh("story", s.id, s.headline) && !less.has(`story:${s.id}`) && !less.has(`subject:${s.subject}`));
+  const scored = candidates.map((s) => {
+    const g = subjectScore(s, goalTexts);
+    const sv = subjectScore(s, saveTexts);
+    let score = rnd() * 0.8 + g.score + sv.score;
+    const reasons: string[] = [];
+    if (g.hits.length) reasons.push(`connects to your goal "${g.hits[0]!.slice(0, 40)}"`);
+    if (sv.hits.length) reasons.push(`connects to something you saved`);
+    if (g.hits.length && sv.hits.length) score += 0.6; // two independent personal signals
+    if (more.has(`subject:${s.subject}`)) score += 0.5;
+    if (s.qr?.url) score += 0.4; // a story you can follow up on beats one you can't
+    if (recentSubjects.has(s.subject)) score -= 1.2;
+    if (yesterdaySubjects.has(s.subject)) score -= 3;
+    if (yesterdayAngles.has(s.angle)) score -= 0.4;
+    if (s.figure?.kind === "drawing" && yesterdayFigures.has(s.figure.id)) score -= 2;
+    // Surprise: something outside known interests keeps its chance.
+    if (!g.hits.length && !sv.hits.length) score += rnd() * 0.9;
+    const hit = sv.hits[0] ? inp.signals.find((x) => x.text === sv.hits[0]) : undefined;
+    return { s, score, reasons, hit };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  const drawn = scored.find((x) => x.s.figure?.kind === "drawing");
+  const p3 = drawn ?? scored[0]!;
+  let p2Story: Story;
+  let p2Reason: string[] = [];
+  if (inp.news && !yesterdaySubjects.has(inp.news.subject) && f.fresh("story", inp.news.id, inp.news.headline)) {
+    p2Story = inp.news;
+    p2Reason = ["the day's most substantive news, checked against its sources"];
+  } else {
+    // Page 2's lead must be followable: a story with a source link. Unlinked pieces can still run as a second item.
+    const alt = scored.find((x) => x !== p3 && x.s.subject !== p3.s.subject && x.s.qr) ?? scored.find((x) => x !== p3 && x.s.subject !== p3.s.subject) ?? scored.find((x) => x !== p3)!;
+    p2Story = alt.s;
+    p2Reason = alt.reasons;
+    if (alt.hit) evidence.push({ ref: "story:p2", source: alt.hit.role, channelId: alt.hit.channelId, messageId: alt.hit.messageId, excerpt: alt.hit.text.slice(0, 120), reason: alt.reasons.join("; ") });
+  }
+  // The best story leads page 2 unless it's the illustrated one, which needs page 3's figure space.
+  const p3Story = p3.s;
+  // A short second piece for page 2, used only if the layout has room (fitIssue drops it otherwise).
+  const secondPick = scored.find((x) => x.s !== p3Story && x.s !== p2Story && x.s.subject !== p2Story.subject && x.s.subject !== p3Story.subject);
+  const second = secondPick?.s;
+  if (p3.hit) evidence.push({ ref: "story:p3", source: p3.hit.role, channelId: p3.hit.channelId, messageId: p3.hit.messageId, excerpt: p3.hit.text.slice(0, 120), reason: p3.reasons.join("; ") });
+  evidence.push({ ref: "story:p2", source: p2Story.freshness === "current" ? "news" : "reserve", reason: p2Reason.join("; ") || "fresh topic for the week" });
+  evidence.push({ ref: "story:p3", source: "reserve", reason: p3.reasons.join("; ") || "fresh topic, outside the usual mix" });
+  if (second) ledger.push({ kind: "story", key: second.id, text: second.headline });
+  for (const s of [p2Story, p3Story]) {
+    ledger.push({ kind: "story", key: s.id, text: s.headline }, { kind: "subject", key: s.subject }, { kind: "angle", key: s.angle });
+    if (s.figure?.kind === "drawing") ledger.push({ kind: "figure", key: s.figure.id });
+    for (const src of s.sources) manifest.push({ item: `Story: ${s.headline}`, source: src.name, url: src.url, checked: src.date });
+  }
+
+  // ── Listings and the club idea. ──
+  const interests = [...new Set(inp.signals.filter((s) => s.role === "tastes" || s.role === "science" || s.role === "videos").flatMap((s) => s.text.toLowerCase().split(/\W+/).filter((w) => w.length >= 5)))].slice(0, 40);
+  const recentEvents = new Set(f.recent("event", 30).map((r) => r.key));
+  const lp = pickListings(inp.events, d.planDate, d.timeZone, d.generatedAt, inp.commitments, interests, recentEvents, 2);
+  for (const l of lp.listings) {
+    ledger.push({ kind: "event", key: l.id, text: l.title });
+    manifest.push({ item: `Listing: ${l.title}`, source: l.id.split(":")[0]!, url: l.url });
+  }
+  privateKey.push({ section: "Listings rejected", lines: lp.rejected.map((r) => `${r.id}: ${r.why}`) });
+  const club = inp.club.enabled ? clubIdea(inp.club.daysSinceLast, new Set(inp.club.usedIds), Math.floor(rnd() * 1000)) : null;
+  if (club) ledger.push({ kind: "club", key: club.id });
+
+  // ── Planner. ──
+  const issueThemes = [p2Story.subject, p3Story.subject].flatMap((s) => SUBJECT_WORDS[s] ?? []);
+  const ranked = rankGoals(inp.goals.current, inp.goals.previous, d.planDate, f, issueThemes, seed);
+  const goals = plannerGoals(ranked, seed);
+  ranked.slice(0, 3).forEach((r, i) => {
+    ledger.push({ kind: "goal", key: r.item.text.slice(0, 60), text: r.item.text });
+    evidence.push({ ref: `goal:${i + 1}`, source: "goals", channelId: inp.goals.channelId ?? undefined, messageId: inp.goals.messageId ?? undefined, excerpt: r.item.text.slice(0, 120), reason: r.reasons.join("; ") || "from your monthly sheet" });
+  });
+  const steps = inp.goals.current && inp.goals.current.month === d.planDate.slice(0, 7) ? allItems(inp.goals.current).filter((i) => i.status === "active").flatMap((i) => (i.substeps.length ? i.substeps.map((s) => ({ text: s, due: i.due })) : [{ text: i.text, due: i.due }])) : [];
+  const tasks = openTasks(inp.commitments, d.planDate, steps.filter((s) => s.due), 3);
+  const schedule = scheduleRows(inp.commitments, d.planDate, d.timeZone, lp.optionalToday ? { title: `${lp.optionalToday.title} · optional`, start: lp.optionalToday.start } : null);
+  const coming = comingUp(inp.commitments, d.planDate, d.timeZone, 3);
+  for (const c of inp.commitments.filter((c) => c.day >= d.planDate)) evidence.push(c.evidence);
+  let footer: Issue["planner"]["footer"];
+  if (d.sunday) footer = { label: "Sunday rewind", parts: [inp.weekTrend ?? "One thing from this week worth doing again"] };
+  else {
+    const parts: string[] = [];
+    if (inp.habitSummary && inp.habitSummary.total) parts.push(`${inp.habitSummary.done} of ${inp.habitSummary.total} habits logged ${weekdayName(inp.habitSummary.day).slice(0, 3)}.`);
+    if (inp.rediscovered && f.fresh("story", `save:${inp.rediscovered.messageId}`, undefined, 60)) {
+      parts.push(`One to revisit: “${inp.rediscovered.title.slice(0, 48)}”`);
+      ledger.push({ kind: "story", key: `save:${inp.rediscovered.messageId}` });
+      evidence.push({ ref: "footer:save", source: "saves", channelId: inp.rediscovered.channelId, messageId: inp.rediscovered.messageId, excerpt: inp.rediscovered.title.slice(0, 120), reason: `saved ${daysBetween(new Date(inp.rediscovered.createdAt).toISOString().slice(0, 10), d.planDate)} days ago and not seen since` });
+    }
+    footer = parts.length ? { label: `From ${apDate(d.activityDate)}`, parts } : undefined;
+  }
+
+  // ── Vocabulary: hunt + "Which word fits?" ──
+  const saved = inp.vocab.filter((v) => v.saved);
+  const storyTerms = [...(STORY_TERMS[p2Story.id] ?? []), ...(STORY_TERMS[p3Story.id] ?? [])];
+  const { picked, review } = pickTerms(saved, [...storyTerms, ...BIO_TERMS.sort(() => rnd() - 0.5)], f, inp.quizHistory, seed, 12);
+  const lastModes = new Set(f.yesterday("hunt-mode"));
+  const modes: HuntMode[] = (["saved", "clues", "message", "definitions"] as HuntMode[]).filter((m) => !lastModes.has(m));
+  const mode = modes[Math.floor(rnd() * modes.length)]!;
+  const size = 15;
+  const entries: WordHuntEntry[] = [];
+  for (const t of picked) {
+    const tok = huntToken(t.term, mode === "message" ? 11 : 13);
+    if (!tok || entries.some((e) => e.token === tok || e.token.includes(tok) || tok.includes(e.token))) continue;
+    entries.push({ token: tok, term: t.term, clue: t.definition, saved: t.saved });
+    if (entries.length >= 12) break;
+  }
+  const msgBank = HUNT_MESSAGES[p3Story.subject] ?? HUNT_MESSAGES.default!;
+  const msg = msgBank[Math.floor(rnd() * msgBank.length)]!;
+  const withDefs = entries.filter((e) => e.clue);
+  const questions = withDefs.slice(0, 3).map((e) => ({ q: e.clue!.replace(/\.$/, ""), a: e.term }));
+  // Definition-first needs a definition for every word, and the whole term hidden (no partial phrases).
+  const fullDefs = entries.filter((e) => e.clue && e.token === e.term.toUpperCase().replace(/[^A-Z]/g, ""));
+  const useDefs = mode === "definitions" && fullDefs.length >= 9;
+  const hunt = makeHunt({ mode: mode === "definitions" && !useDefs ? "saved" : mode, size, entries: useDefs ? fullDefs : entries, message: msg.word, messageHint: msg.hint, questions }, seed);
+  ledger.push({ kind: "hunt-mode", key: hunt.mode });
+  for (const e of hunt.entries) {
+    ledger.push({ kind: "vocab", key: termKey(e.term) });
+    const v = inp.vocab.find((x) => x.key === termKey(e.term));
+    if (v?.messageId) evidence.push({ ref: `vocab:${v.key}`, source: "vocab", channelId: v.channelId, messageId: v.messageId, excerpt: v.term, reason: review.includes(v.key) ? "due for review after a miss" : "a word you saved" });
+  }
+  privateKey.push({ section: "Word hunt key (row, col from 1; direction)", lines: hunt.key.map((k) => `${k.token} (${hunt.entries.find((e) => e.token === k.token)?.term}): r${k.r + 1} c${k.c + 1} ${dirName(k.dr, k.dc)}`) });
+  if (hunt.fallback) privateKey.push({ section: "Word hunt", lines: ["Used the known-good straight layout after 40 random attempts."] });
+
+  // Which word fits: saved terms first, review terms with a new scene, then bank terms with written scenes.
+  const recentScenes = new Set(f.recent("vocab", 60).map((r) => r.key).filter((k) => k.includes("#")));
+  const fitPool: Term[] = [...inp.vocab.filter((v) => review.includes(v.key)), ...saved.filter((v) => !review.includes(v.key)).sort(() => rnd() - 0.5)];
+  for (const k of Object.keys(SCENES).sort(() => rnd() - 0.5)) if (!fitPool.some((t) => t.key === k)) fitPool.push({ key: k, term: SCENES[k]![0]!.scene ? titleTerm(k) : k, saved: false });
+  const scenes: (WordFitScene & { sceneId: string })[] = [];
+  const usedAnswers: number[] = [];
+  for (const t of fitPool) {
+    if (scenes.length >= 4) break;
+    if (scenes.some((s) => termKey(s.term) === t.key)) continue;
+    const sc = sceneFor(t, saved, rnd, recentScenes);
+    if (!sc) continue;
+    // Vary the correct letter: no letter more than twice.
+    if (usedAnswers.filter((a) => a === sc.answer).length >= 2) {
+      const target = [0, 1, 2].find((i) => usedAnswers.filter((a) => a === i).length < 2)!;
+      const [ans] = sc.choices.splice(sc.answer, 1);
+      sc.choices.splice(target, 0, ans!);
+      sc.answer = target;
+    }
+    usedAnswers.push(sc.answer);
+    scenes.push(sc);
+    ledger.push({ kind: "vocab", key: sc.sceneId });
+  }
+
+  // ── Page 4 small games. ──
+  const conv = makeConversions(seed, new Set(f.recent("conversion", 30).map((r) => r.key)));
+  conv.ruleIds.forEach((id) => ledger.push({ kind: "conversion", key: id }));
+  const math = makeMath(seed, new Set(f.recent("math", 6).map((r) => r.key)));
+  ledger.push({ kind: "math", key: math.kind, text: math.question });
+  const gram = makeGrammar(seed, new Set(f.recent("grammar", 30).map((r) => r.text ?? "")));
+  ledger.push({ kind: "grammar", key: gram.adjective, text: gram.sentence });
+  const types = pickGameType(f, seed);
+  let main = null;
+  for (const t of types) {
+    main = makeMainGame(t, seed, f);
+    if (main) break;
+  }
+  if (!main) throw new Error("no main game could be built");
+  ledger.push({ kind: "game", key: main.game.type }, ...main.keys.map((k) => ({ kind: k.kind, key: k.key })));
+  privateKey.push({ section: `Main game check (${main.game.type})`, lines: main.check });
+  for (const s of main.game.sources ?? []) manifest.push({ item: "Guess the macros", source: s });
+
+  // ── Quote: only a complete, real saved quote; otherwise nothing. ──
+  const recentQuotes = new Set(f.recent("quote", 60).map((r) => r.key));
+  const quote = pickQuote(inp.quotes, recentQuotes, Math.floor(rnd() * 1000));
+  if (quote) {
+    ledger.push({ kind: "quote", key: quote.id, text: quote.text });
+    evidence.push({ ref: "quote", source: "quotes", channelId: quote.channelId, messageId: quote.id, excerpt: quote.text.slice(0, 120), reason: "a complete quote you saved" });
+  }
+
+  // ── The fold: every answer, away from its question. ──
+  if (p2Story.aside) fold.push({ label: "Page 2", text: p2Story.aside.answer });
+  if (p3Story.aside) fold.push({ label: "Page 3", text: p3Story.aside.answer });
+  const huntBits: string[] = [];
+  if (hunt.questions.length && hunt.mode !== "definitions") huntBits.push(hunt.questions.map((q, i) => `${i + 1} ${q.a}`).join(" · "));
+  if (hunt.mode === "message" && hunt.message) huntBits.push(`Hidden word ${hunt.message}`);
+  if (hunt.mode === "definitions") huntBits.push(hunt.entries.filter((e) => e.clue).map((e, i) => `${i + 1} ${e.term}`).join(" · "));
+  if (hunt.mode === "clues") huntBits.push(hunt.entries.filter((e) => e.clue).slice(0, 4).map((e) => `${e.term}: ${e.clue!.toLowerCase()}`).join(" · "));
+  if (huntBits.length) fold.push({ label: "Word hunt", text: huntBits.join(". ") });
+  fold.push({ label: main.game.title, text: main.game.answer + (main.game.explain ? ` ${main.game.explain}` : "") });
+  fold.push({ label: "Conversions", text: conv.rows.map((r) => r.answer).join(" · ") });
+  fold.push({ label: math.title.replace(/\?$/, ""), text: math.answer });
+  fold.push({ label: "Grammar", text: gram.key });
+  fold.push({ label: "Which word fits", text: wordFitKey(scenes) });
+
+  const issueId = `${inp.guildId}:${inp.userId}:${d.planDate}:${EDITION_VERSION}`;
+  manifest.push({ item: "Forecast", source: inp.forecast.length ? "National Weather Service (api.weather.gov)" : "none (unavailable or stale)" });
+  return {
+    version: EDITION_VERSION,
+    issueId,
+    planDate: d.planDate,
+    activityDate: d.activityDate,
+    generatedAt: d.generatedAt,
+    cutoff: d.cutoff,
+    timeZone: d.timeZone,
+    sunday: d.sunday,
+    planner: { weekday: weekdayName(d.planDate), dateLine: dateLine(d.planDate), place: inp.place, forecast: inp.forecast, goals, tasks, schedule, coming, footer },
+    news: { lead: p2Story, listings: lp.listings, brief: club ? { line: `${club.title}. ${club.text}` } : undefined, second },
+    discover: { story: p3Story, hunt: { mode: hunt.mode, size: hunt.size, grid: hunt.grid, entries: hunt.entries, message: hunt.message, messageHint: hunt.messageHint, key: hunt.key, questions: hunt.questions, ...(hunt.mode === "message" ? { circled: hunt.circled } : {}) } },
+    scratch: {
+      title: `THE ${weekdayName(d.planDate).toUpperCase()} SCRATCHPAD`,
+      main: main.game,
+      conversions: { title: conversionTitle(conv.rows.map((r) => r.unit)), note: conv.note, rows: conv.rows },
+      math: { title: math.title, question: math.question, blanks: math.blanks, answer: math.answer },
+      grammar: { title: gram.title, sentence: gram.sentence, adjective: gram.adjective, adverb: gram.adverb, devices: gram.devices, lines: gram.lines },
+      wordFit: { title: "Which word fits?", scenes },
+      quote: quote ? { text: quote.text, by: quote.by } : undefined,
+    },
+    fold,
+    evidence,
+    privateKey,
+    manifest,
+    ledger,
+    sampleNote: inp.sampleNote,
+  };
+}
+
+export function wordFitKey(scenes: WordFitScene[]): string {
+  return scenes.map((s, i) => `${i + 1} ${letter(s.answer)}${s.why ? ` ${s.why.toLowerCase()}` : ""}`).join(". ");
+}
+
+function titleTerm(k: string): string {
+  return k.replace(/\b([a-z])/g, (m) => m.toUpperCase()).replace(/ (Effect|Paradox|Fallacy)$/, (m) => m.toLowerCase()).replace(/^Dunning/, "Dunning");
+}
+
+function dirName(dr: number, dc: number): string {
+  return ({ "0,1": "→", "1,0": "↓", "1,1": "↘", "-1,1": "↗", "0,-1": "←", "-1,0": "↑", "-1,-1": "↖", "1,-1": "↙" } as Record<string, string>)[`${dr},${dc}`] ?? "?";
+}
+
+function conversionTitle(units: string[]): string {
+  const u = units.join(" ");
+  if (/cups|tbsp|tsp|fl oz/.test(u)) return "Kitchen math";
+  if (/km|miles/.test(u)) return "How far is that?";
+  if (/°/.test(u)) return "Hot or not?";
+  return "Convert it";
+}
+
+/** The next day's plan date (for tests and the 14-day report). */
+export const nextPlanDate = (d: string) => addDays(d, 1);

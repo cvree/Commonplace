@@ -6,7 +6,12 @@ import { fileURLToPath } from "node:url";
 
 const DIR = fileURLToPath(new URL("../assets/fonts/", import.meta.url)); // same path from src/ (tests) and dist/ (the bot)
 
-export const BUNDLED_FONTS = ["Inter-Regular.ttf", "Inter-Italic.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf", "Fredoka-Bold.ttf"];
+export const BUNDLED_FONTS = [
+  "Inter-Regular.ttf", "Inter-Italic.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf", "Fredoka-Bold.ttf",
+  // The four-page Dodo Daily (src/paper): newspaper faces, all SIL Open Font License (OFL-*.txt next to them).
+  "BodoniModa-Bold.ttf", "Fraunces-Bold.ttf", "Fraunces-SemiBold.ttf", "Lora-Regular.ttf", "Lora-SemiBold.ttf", "Lora-Italic.ttf",
+  "DMSans-Regular.ttf", "DMSans-SemiBold.ttf", "DMSans-Bold.ttf", "BarlowCondensed-SemiBold.ttf",
+];
 
 /** The bundled font files that are really there. */
 export function fontFiles(): string[] {
