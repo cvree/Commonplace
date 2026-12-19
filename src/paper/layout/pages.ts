@@ -795,7 +795,9 @@ function scratch(issue: Issue): { svg: string; scenes: number; quote: boolean } 
   // Which word fits? Drop scenes (and then the quote) before shrinking anything.
   const scenes = [...sp.wordFit.scenes];
   const sceneH = (s: (typeof scenes)[number]) => measureLines(s.scene, CW - 18, 10.2) * 13 + 16;
-  const quoteH = sp.quote ? measureLines(`“${sp.quote.text}”`, CW - 40, 10) * 13 + 14 : 0;
+  const savedW = width("SAVED", "kicker", 8.5, 0.4) + 10;
+  const quoteText = sp.quote ? `“${sp.quote.text}”${sp.quote.by ? `  ${sp.quote.by}` : ""}` : "";
+  const quoteH = sp.quote ? wrapText(printable(quoteText), "italic", 10, CW - savedW).length * 13 + 14 : 0;
   let useQuote = Boolean(sp.quote);
   const room = () => foldTop - 6 - y - 18 - scenes.reduce((h, s) => h + sceneH(s), 0) - (useQuote ? quoteH : 0);
   if (room() < 0) useQuote = false;
@@ -817,7 +819,7 @@ function scratch(issue: Issue): { svg: string; scenes: number; quote: boolean } 
   });
   if (useQuote && sp.quote) {
     y += 2;
-    const q = para(M + 20, y + 4, CW - 40, `“${sp.quote.text}”${sp.quote.by ? `  ${sp.quote.by}` : ""}`, { face: "italic", size: 10, leading: 13, fill: SOFT });
+    const q = para(M + savedW, y + 4, CW - savedW, quoteText, { face: "italic", size: 10, leading: 13, fill: SOFT });
     o.push(text(M, y + 4, "SAVED", { face: "kicker", size: 8.5, tracking: 0.4, fill: MUTED }), q.svg);
   }
 
@@ -844,6 +846,13 @@ export function foldText(issue: Issue): { label: string; text: string; indent: n
   const indent = Math.max(...issue.fold.map((f) => measure(printable(f.label), "sansBold", 7.6))) + 8;
   for (const f of issue.fold) {
     const lines = wrapText(printable(f.text), "sans", 7.6, CW - indent);
+    // Never leave a separator or "≈" stranded at a line end: drop a trailing "·", carry "≈" to the next line.
+    for (let i = 0; i < lines.length - 1; i++) {
+      const m = /\s(·|≈|=|vs)$/.exec(lines[i]!);
+      if (!m) continue;
+      lines[i] = lines[i]!.slice(0, m.index);
+      if (m[1] !== "·") lines[i + 1] = `${m[1]} ${lines[i + 1]}`;
+    }
     lines.forEach((t, i) => out.push({ label: i === 0 ? f.label : "", text: t, indent }));
   }
   return out;

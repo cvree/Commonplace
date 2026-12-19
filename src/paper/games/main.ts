@@ -303,11 +303,11 @@ export const COMPARISONS: { id: string; a: string; av: number; b: string; bv: nu
   { id: "santacruz-santarosa", a: "Santa Cruz Island", av: 96, b: "Santa Rosa Island", bv: 84, unit: "sq mi", ask: "Bigger?", note: "Santa Cruz ≈ 96 sq mi; Santa Rosa ≈ 84 sq mi (NPS)" },
   { id: "coffee-cola", a: "Caffeine in 8 fl oz brewed coffee", av: 95, b: "Caffeine in a 12 fl oz Coca-Cola", bv: 34, unit: "mg", ask: "More caffeine?", note: "Coffee ≈ 95 mg (USDA); Coke 34 mg (Coca-Cola)" },
   { id: "teeth-dog", a: "Teeth in an adult human", av: 32, b: "Teeth in an adult dog", bv: 42, unit: "teeth", ask: "More?", note: "Humans 32; dogs 42 (AVMA)" },
-  { id: "moon-earth", a: "Distance to the Moon", av: 238900, b: "Earth's circumference at the equator", bv: 24901, unit: "mi", ask: "Longer?", note: "≈ 238,900 mi vs 24,901 mi (NASA)" },
+  { id: "moon-earth", a: "Distance to the Moon", av: 238900, b: "Earth's circumference at the equator", bv: 24901, unit: "mi", ask: "Longer?", note: "Moon ≈ 238,900 mi away; equator 24,901 mi (NASA)" },
   { id: "eiffel-gg", a: "Eiffel Tower", av: 1083, b: "A Golden Gate Bridge tower", bv: 746, unit: "ft", ask: "Taller?", note: "Eiffel ≈ 1,083 ft with antennas; GGB towers 746 ft" },
   { id: "alaska-texas", a: "Alaska", av: 665384, b: "Texas", bv: 268596, unit: "sq mi", ask: "Bigger?", note: "Census Bureau total area" },
   { id: "piano-constellations", a: "Keys on a standard piano", av: 88, b: "Official constellations (IAU)", bv: 88, unit: "", ask: "More, or the same?", note: "Both 88" },
-  { id: "hummingbird-heart", a: "A hummingbird's top heart rate", av: 1200, b: "A sprinting human's top heart rate", bv: 200, unit: "beats/min", ask: "Faster?", note: "≈ 1,200 vs ≈ 200 bpm" },
+  { id: "hummingbird-heart", a: "A hummingbird's top heart rate", av: 1200, b: "A sprinting human's top heart rate", bv: 200, unit: "beats/min", ask: "Faster?", note: "Hummingbird ≈ 1,200 bpm; human ≈ 200 bpm" },
 ];
 
 export function makeHigherLower(rnd: Rnd, f: Freshness | null): GameResult {
@@ -323,8 +323,7 @@ export function makeHigherLower(rnd: Rnd, f: Freshness | null): GameResult {
       title: "Higher or lower?",
       intro: `Circle A or B for each pair${allowSame ? ", or Same if they're equal" : ""}. Then guess how far apart they are for a bonus.`,
       body: { kind: "higherlower", pairs: pairs.map((p) => ({ a: p.a, b: p.b, ask: p.ask })) },
-      answer: pairs.map((p, i) => `${i + 1} ${p.ans}`).join("  "),
-      explain: chosen.map((c) => c.note).join(". "),
+      answer: pairs.map((p, i) => `${i + 1} ${p.ans}: ${chosen[i]!.note}.`).join(" "),
       score: "____ / 4",
     },
     keys: chosen.map((c) => ({ kind: "game" as const, key: `cmp:${c.id}` })),

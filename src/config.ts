@@ -52,6 +52,8 @@ export interface Config {
   connector: { port: number; secret: string; ownerId: string } | null;
   /** Fitbit / Pixel Watch sync through the Google Health API (off unless both are set; see docs/fitbit.md). */
   fitbit: { clientId: string; clientSecret: string } | null;
+  /** Dodo Daily (the four-page paper): place line, coarse forecast location, public event feeds. */
+  paper: { place: string; lat: number; lon: number; eventFeeds: string[]; clubIdeas: boolean };
 }
 
 function backupDir(): string | null {
@@ -101,5 +103,13 @@ export function loadConfig(): Config {
       process.env.GOOGLE_HEALTH_CLIENT_ID && process.env.GOOGLE_HEALTH_CLIENT_SECRET
         ? { clientId: process.env.GOOGLE_HEALTH_CLIENT_ID, clientSecret: process.env.GOOGLE_HEALTH_CLIENT_SECRET }
         : null,
+    paper: {
+      place: env("PAPER_PLACE", "Thousand Oaks, California"),
+      // Rounded to ~1 km: enough for a forecast, not an address.
+      lat: Math.round(Number(env("PAPER_LAT", "34.17")) * 100) / 100,
+      lon: Math.round(Number(env("PAPER_LON", "-118.84")) * 100) / 100,
+      eventFeeds: (process.env.PAPER_EVENT_FEEDS ?? "").split(/[\s,]+/).filter((u) => /^https:\/\//.test(u)),
+      clubIdeas: process.env.PAPER_CLUB_IDEAS !== "off",
+    },
   };
 }

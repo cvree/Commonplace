@@ -84,6 +84,8 @@ export interface GuideContext {
   screenGoalMin: number;
   calendarOn: boolean;
   printAuto: "evening" | "morning" | null;
+  /** Which printout this person gets: the four-page Dodo Daily or the classic sheet (missing = classic). */
+  paperEdition?: "daily" | "classic";
   welcomeMade: boolean;
   /** Said yes to screen time, games and DM-only check-ins in the recap even when others can see the channel. */
   recapShare?: boolean;
@@ -426,13 +428,22 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
     case "day": {
       body = [
         "**`/timeline`** shows your day in time order: habits you ticked, things you saved, reminders, calendar, games and screen time.",
-        "**`/printout`** turns it into one double-sided page with the week's news, a sudoku and a word search on the back.",
+        ctx.paperEdition === "daily"
+          ? "**`/printout`** makes your **Dodo Daily**: four pages with a planner (your goals and plans), a news page, a story with a word hunt from your saved words, and games with the answers under the fold."
+          : "**`/printout`** turns it into one double-sided page with the week's news, a sudoku and a word search on the back.",
+        ctx.paperEdition === "daily" ? "`/paper sources` shows exactly which channels it reads; `/paper why` explains anything on it." : "🦤 **New: Dodo Daily**, a four-page paper made from your goals, saved words and plans. Tap **Try Dodo Daily** (only yours changes).",
         "",
         ctx.printAuto ? on(`A fresh printout comes by DM every ${ctx.printAuto}.`) : "**Want one by DM every day?** Pick when, or just look at today's.",
       ];
       const pick = (v: "evening" | "morning" | "off", label: string, emoji: string) =>
         button(gid("do", g, "print", v), label, (ctx.printAuto ?? "off") === v && (v !== "off" || ctx.printAuto === null) ? ButtonStyle.Success : ButtonStyle.Secondary, emoji);
-      actions.push(row(button(gid("do", g, "timeline", "today"), "Show my day", ButtonStyle.Primary, "🗓️"), button(gid("do", g, "printnow", "today"), "Make a printout now", ButtonStyle.Secondary, "🖨️")));
+      actions.push(
+        row(
+          button(gid("do", g, "timeline", "today"), "Show my day", ButtonStyle.Primary, "🗓️"),
+          button(gid("do", g, "printnow", "today"), "Make a printout now", ButtonStyle.Secondary, "🖨️"),
+          button(gid("do", g, "edition", ctx.paperEdition === "daily" ? "classic" : "daily"), ctx.paperEdition === "daily" ? "Classic sheet instead" : "Try Dodo Daily", ButtonStyle.Secondary, ctx.paperEdition === "daily" ? "📄" : "🦤"),
+        ),
+      );
       actions.push(row(pick("evening", "Every evening", "🌙"), pick("morning", "Every morning", "☀️"), pick("off", "No daily printout", "🚫")));
       break;
     }

@@ -140,6 +140,8 @@ export interface FeatureInfo {
   /** For printout: where it goes. */
   printWhere?: "dm" | "channel" | "both";
   printChannel?: string;
+  /** For printout: the four-page Dodo Daily, or the classic sheet. */
+  printEdition?: "daily" | "classic";
 }
 
 interface CardSpec {
@@ -189,19 +191,24 @@ function spec(key: string, g: string, f: FeatureInfo): CardSpec | null {
       const morning = f.printWhen === "morning";
       const where = f.printWhere ?? "dm";
       const chan = f.printChannel ?? "#daily-printout";
+      const daily = f.printEdition === "daily";
       const pick = (w: "dm" | "channel" | "both", label: string, emoji: string) => btn(`su:pr:where:${g}:${w}`, `${where === w ? "✓ " : ""}${label}`, emoji, where === w ? ButtonStyle.Success : ButtonStyle.Secondary);
       return {
         extra: [pick("dm", "My DMs", "📬"), pick("channel", chan, "📺"), pick("both", "Both", "✨")],
         color: 0x95a5a6,
-        title: "🖨️ Daily printout",
-        what: `A one-page PDF of your day, by DM every ${morning ? `morning at ${f.morning}` : `evening at ${f.evening}`}: your day on the front, news and puzzles on the back.`,
+        title: daily ? "🦤 Dodo Daily" : "🖨️ Daily printout",
+        what: daily
+          ? `Your own four-page paper, every ${morning ? `morning at ${f.morning}` : `evening at ${f.evening}`}: a planner with your goals and plans, a news page, a story with a word hunt from your saved words, and a page of games with the answers under the fold.`
+          : `A one-page PDF of your day, by DM every ${morning ? `morning at ${f.morning}` : `evening at ${f.evening}`}: your day on the front, news and puzzles on the back.`,
         steps: [
           `**Where should it go?** Tap below: your DMs, a private ${chan} channel just for you, or both. Now: **${where === "dm" ? "DMs" : where === "channel" ? chan : "both"}**.`,
-          "Tap **Send a sample** to see one right now. Open it → Share → Print, double-sided.",
+          `Tap **Send a sample** to see one right now. Open it → Share → Print, double-sided${daily ? " (flip on the long edge)" : ""}.`,
+          daily ? "Prefer the old one-page sheet? Tap **Classic sheet**. `/paper sources` shows what your paper reads." : "Want more? Tap **Try Dodo Daily** for a four-page paper made from your goals, saves and plans.",
           `Rather read it with coffee? Tap **${morning ? "Evenings instead" : "Mornings instead"}**.`,
         ],
         buttons: [
           btn(`su:pr:now:${g}`, "Send a sample", "📄", ButtonStyle.Primary),
+          btn(`su:pr:edition:${g}:${daily ? "classic" : "daily"}`, daily ? "Classic sheet" : "Try Dodo Daily", daily ? "🖨️" : "🦤"),
           btn(`su:pr:${morning ? "evening" : "morning"}:${g}`, morning ? "Evenings instead" : "Mornings instead", morning ? "🌙" : "☀️"),
         ],
       };

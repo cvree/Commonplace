@@ -23,7 +23,8 @@ import { PaperStore } from "../src/paper/store.js";
 import { checkRun, simulateRun } from "../src/paper/simulate.js";
 import { DECEMBER_SHEET, fixtureInputs, GUILD, READER, TZ, VOCAB_POSTS } from "../src/paper/sample-fixtures.js";
 import { RESERVE } from "../src/paper/stories.js";
-import { FakeBrain } from "./helpers.js";
+import { FakeBrain, addMessage, freshStore } from "./helpers.js";
+import { PaperService } from "../src/paper/service.js";
 
 const at = (iso: string) => Date.parse(iso);
 
@@ -320,4 +321,72 @@ test("a simulated fortnight passes every editorial check", () => {
   const { days } = simulateRun("2026-12-27", 14);
   const failed = checkRun(days).filter((c) => !c.pass);
   assert.deepEqual(failed, []);
+});
+
+// ---------- the bot-side service, with a fake server ----------
+
+
+function service(fetchFn?: typeof fetch) {
+  const store = freshStore();
+  const svc = new PaperService({
+    store,
+    brain: null,
+    config: { timezone: TZ, eveningHour: 21, place: "Thousand Oaks, California", lat: 34.17, lon: -118.84, eventFeeds: [], clubIdeas: true },
+    botUserId: () => "bot",
+    calendar: async () => [],
+    worldNews: async () => [],
+    fetchFn: fetchFn ?? ((async () => { throw new Error("offline"); }) as unknown as typeof fetch),
+  });
+  return { store, svc };
+}
+
+const channels = (o: { vocabVisible?: boolean } = {}): SourceChannel[] => [
+  ch({ id: "v1", name: "vocab-words" }),
+  ch({ id: "v2", name: "vocab-words", categoryName: "Old", recipientCanView: o.vocabVisible ?? false }),
+  ch({ id: "q1", name: "quotes-to-quote" }),
+];
+
+test("service: reads only permitted channels, works offline with no keys, and delivers once", async () => {
+  const { store, svc } = service();
+  addMessage(store, "v1", "Laconic: using very few words\nserendipity: a happy accident", { at: at("2026-12-20T18:00:00Z") });
+  addMessage(store, "v2", "Petrichor: the smell of rain", { at: at("2026-12-20T18:00:00Z") });
+  addMessage(store, "q1", "Leave every kitchen cleaner than you found it, and every friend a little happier.", { at: at("2026-12-20T18:00:00Z") });
+  const now = at("2026-12-27T05:00:00Z"); // Sat 9 pm
+  const issue = await svc.issue("g", "u1", { kind: "evening" }, channels(), { now });
+  assert.equal(issue.planDate, "2026-12-27");
+  assert.equal(paperPages(issue).length, 4);
+  const all = JSON.stringify(issue);
+  assert.ok(/laconic/i.test(all), "saved word from a visible channel");
+  assert.ok(!/petrichor/i.test(all), "nothing from a channel the reader can't see");
+  assert.deepEqual(issue.planner.forecast, [], "offline: forecast left off, not invented");
+  // Same trigger again (a restart): the snapshot is reused, and delivery commits once.
+  const again = await svc.issue("g", "u1", { kind: "morning" }, channels(), { now: at("2026-12-27T15:00:00Z") });
+  assert.equal(again.issueId, issue.issueId);
+  assert.equal(svc.delivered("g", "u1", issue, [{ destination: "dm", status: "sent", messageId: "m" }]), true);
+  assert.equal(svc.delivered("g", "u1", issue, [{ destination: "dm", status: "sent", messageId: "m2" }]), false);
+  // A failed-only delivery never advances the ledger.
+  const next = await svc.issue("g", "u1", { kind: "evening" }, channels(), { now: at("2026-12-28T05:00:00Z") });
+  assert.equal(svc.delivered("g", "u1", next, [{ destination: "dm", status: "failed", messageId: null }]), false);
+});
+
+test("service: previews aren't stored; excluding a channel drops undelivered snapshots", async () => {
+  const { store, svc } = service();
+  addMessage(store, "v1", "Laconic: using very few words", { at: at("2026-12-20T18:00:00Z") });
+  const now = at("2026-12-27T05:00:00Z");
+  const p = await svc.issue("g", "u1", { kind: "evening" }, channels(), { now, preview: true });
+  assert.equal(svc.paper.issue(p.issueId), null);
+  const real = await svc.issue("g", "u1", { kind: "evening" }, channels(), { now });
+  assert.ok(svc.paper.issue(real.issueId));
+  svc.updateRoleMap("g", "u1", (m) => m.excluded.push("v1"));
+  assert.equal(svc.paper.issue(real.issueId), null);
+  const after = await svc.issue("g", "u1", { kind: "evening" }, channels(), { now });
+  assert.ok(!/laconic/i.test(JSON.stringify(after.discover.hunt.entries)), "excluded channel no longer read");
+});
+
+test("service: the classic printout stays the default for everyone", () => {
+  const { svc } = service();
+  assert.equal(svc.edition("g", "someone"), "classic");
+  svc.setEdition("g", "u1", "daily");
+  assert.equal(svc.edition("g", "u1"), "daily");
+  assert.equal(svc.edition("g", "someone"), "classic");
 });

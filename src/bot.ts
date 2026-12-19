@@ -106,6 +106,10 @@ import {
 } from "./guide.js";
 import { whenLabel } from "./when.js";
 import { Steward } from "./tidy.js";
+import { PaperService } from "./paper/service.js";
+import { PaperDiscord, issueControls, paperNote, sourceChannels, withArchivedThreads } from "./paper/discord.js";
+import type { IssueTrigger } from "./paper/dates.js";
+import type { Issue } from "./paper/types.js";
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
 const DAY = 86_400_000;
@@ -169,6 +173,15 @@ export class Dodo implements ConnectorBackend {
       enabled: { fitbit: Boolean(config.fitbit) },
     });
     this.fitbit = config.fitbit ? new FitbitClient(config.fitbit) : null;
+    this.paper = new PaperService({
+      store,
+      brain,
+      config: { timezone: config.timezone, eveningHour: config.eveningHour, ...config.paper },
+      botUserId: () => this.client.user?.id ?? null,
+      calendar: (g, u, from, to) => this.calendarEvents(g, u, from, to),
+      worldNews: async (day) => (await this.worldFeed(day)).news,
+    });
+    this.paperUi = new PaperDiscord(this.paper, store);
     this.steward = new Steward(() => this.client, store, {
       timezone: config.timezone,
       quietDays: config.quietDays,
@@ -179,6 +192,10 @@ export class Dodo implements ConnectorBackend {
 
   /** The weekly tidy, new-channel checks, archive weeding and /transfer. */
   readonly steward: Steward;
+
+  /** Dodo Daily, the four-page paper (a per-person printout style). */
+  readonly paper: PaperService;
+  private paperUi: PaperDiscord;
 
   /** Daily check-ins by DM and the pick-your-routines role menu. */
   readonly routines: Routines;
@@ -426,6 +443,7 @@ export class Dodo implements ConnectorBackend {
     const full = m.partial ? await m.fetch().catch(() => null) : m;
     if (!full) return;
     this.store.updateMessageContent(full.id, full.content);
+    this.paper.onMessageChanged(full.id, false);
     if (this.store.channelMode(full.channelId) !== "full" || !this.store.entry(full.id)) return;
     // Already filed: re-sort quietly (no new reactions, cards, or reminders).
     const row = this.store.message(full.id)!;
@@ -434,6 +452,7 @@ export class Dodo implements ConnectorBackend {
   }
 
   private async onDelete(m: Message | PartialMessage): Promise<void> {
+    this.paper.onMessageChanged(m.id, true);
     const e = this.store.entry(m.id);
     if (e?.card_channel_id && e.card_message_id) await this.deleteMessageById(e.card_channel_id, e.card_message_id);
     if (e) this.markListDirty(m.guildId!, e.collection);
@@ -909,6 +928,12 @@ export class Dodo implements ConnectorBackend {
         else await i.reply(msg).catch(() => {});
       });
     }
+    if ((i.isButton() || i.isStringSelectMenu()) && i.customId.startsWith("pp:")) {
+      return this.paperUi.onComponent(i).catch(async (err) => {
+        log("paper button error", err);
+        if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
+      });
+    }
     if (i.isButton() && i.customId.startsWith("tour:")) return this.onTourButton(i);
     if (i.isStringSelectMenu() && i.customId.startsWith("pk:")) return this.onPickMenu(i);
     if (i.isButton()) {
@@ -1085,8 +1110,15 @@ export class Dodo implements ConnectorBackend {
         await i.editReply(await this.timelineView(guild, i.user.id, day));
         return;
       }
+      case "paper":
+        return this.paperUi.onCommand(i, guild, async () => {
+          const issue = await this.paper.issue(guild.id, i.user.id, { kind: "manual", eveningHour: this.config.eveningHour }, await this.paperChannels(guild, i.user.id), { preview: true });
+          return { file: await this.paperFile(issue), issue };
+        });
       case "printout": {
         const every = i.options.getString("every_day");
+        const edition = i.options.getString("edition");
+        if (edition === "daily" || edition === "classic") this.paper.setEdition(guild.id, i.user.id, edition);
         let note = "";
         if (every) {
           this.setPrintAuto(guild.id, i.user.id, every === "off" ? null : every === "morning" ? "morning" : "evening");
@@ -1094,6 +1126,13 @@ export class Dodo implements ConnectorBackend {
           note = `\n📬 From now on I'll DM you a fresh one every ${every} at ${every === "evening" ? this.config.eveningHour : this.config.morningHour}:00.`;
         }
         await i.deferReply({ ephemeral: true });
+        if (this.paper.edition(guild.id, i.user.id) === "daily") {
+          // Asking for it counts as getting it: the paper is snapshotted, sent here, and the ledger advances once.
+          const issue = await this.paper.issue(guild.id, i.user.id, { kind: "manual", eveningHour: this.config.eveningHour }, await this.paperChannels(guild, i.user.id));
+          const sent = await i.editReply({ content: `${paperNote(issue)}${note}`, files: [await this.paperFile(issue)], components: issueControls(issue) }).catch(() => null);
+          this.paper.delivered(guild.id, i.user.id, issue, [{ destination: "reply", status: sent ? "sent" : "failed", messageId: sent?.id ?? null }]);
+          return;
+        }
         const day = i.options.getString("day") === "yesterday" ? addDays(this.today(), -1) : this.today();
         const { file, pages } = await this.printout(guild, i.user.id, day, false);
         await i.editReply({ content: `${printNote(pages)}${note}`, files: [file] });
@@ -1872,7 +1911,7 @@ export class Dodo implements ConnectorBackend {
       ownWords: key === "quizit" ? this.savedWords(guild, userId).length : undefined,
       quotes: key === "quote" ? this.savedQuotes(guild, userId).length : undefined,
       ...(key === "fitbit" ? this.fitbitInfo(guild.id, userId) : {}),
-      ...(key === "printout" ? { printWhere: this.printWhere(guild.id, userId), printChannel: `#${this.printChannelName(guild, userId)}` } : {}),
+      ...(key === "printout" ? { printWhere: this.printWhere(guild.id, userId), printChannel: `#${this.printChannelName(guild, userId)}`, printEdition: this.paper.edition(guild.id, userId) } : {}),
     });
   }
 
@@ -2131,15 +2170,69 @@ export class Dodo implements ConnectorBackend {
   }
 
   /** Send a printout where its person picked: DMs, their channel, or both. Falls back to DMs. */
-  private async deliverPrintout(guild: Guild, member: GuildMember, file: AttachmentBuilder, pages: number): Promise<void> {
+  private async deliverPrintout(
+    guild: Guild,
+    member: GuildMember,
+    file: AttachmentBuilder,
+    pages: number,
+    extra: { note?: string; components?: ReturnType<typeof issueControls> } = {},
+  ): Promise<{ destination: string; status: "sent" | "failed"; messageId: string | null }[]> {
     const where = this.printWhere(guild.id, member.id);
-    const note = printNote(pages);
+    const note = extra.note ?? printNote(pages);
+    const results: { destination: string; status: "sent" | "failed"; messageId: string | null }[] = [];
     let posted = false;
     if (where !== "dm") {
       const ch = await this.printChannel(guild, member.id).catch(() => null);
-      if (ch) posted = Boolean(await ch.send({ content: note, files: [file] }).catch(() => null));
+      const m = ch ? await ch.send({ content: note, files: [file], components: extra.components ?? [] }).catch(() => null) : null;
+      posted = Boolean(m);
+      results.push({ destination: "channel", status: m ? "sent" : "failed", messageId: m?.id ?? null });
     }
-    if (where !== "channel" || !posted) await member.send({ content: `${note}\n-# Change where it goes with the buttons on your printout card, or \`/printout every_day: stop\`.`, files: [file] }).catch(() => {});
+    if (where !== "channel" || !posted) {
+      const m = await member.send({ content: `${note}\n-# Change where it goes with the buttons on your printout card, or \`/printout every_day: stop\`.`, files: [file], components: extra.components ?? [] }).catch(() => null);
+      results.push({ destination: "dm", status: m ? "sent" : "failed", messageId: m?.id ?? null });
+    }
+    return results;
+  }
+
+  /** What one reader's paper may read right now: live permission checks, plus archived vocab/quote threads. */
+  private async paperChannels(guild: Guild, userId: string) {
+    const list = sourceChannels(guild, userId, this.store);
+    const all = await withArchivedThreads(guild, list, this.paper.threadParents(guild.id, userId, list));
+    // Archived threads Dodo never stored: read a bounded batch so old saved words and quotes count too.
+    // Stored as "nothing to file" so this never triggers filing or AI calls.
+    let budget = 5;
+    for (const t of all.filter((c) => c.archived && c.recipientCanView && c.botCanRead)) {
+      if (budget <= 0) break;
+      if (this.store.lastBackfilled(t.id) || this.store.messagesInChannels([t.id], 1).length) continue;
+      budget--;
+      const ch = await this.client.channels.fetch(t.id).catch(() => null);
+      if (!ch?.isTextBased() || !("messages" in ch)) continue;
+      const msgs = await ch.messages.fetch({ limit: 100 }).catch(() => null);
+      for (const m of msgs?.values() ?? []) {
+        if (!isHumanMessage(m, this.client.user?.id ?? null) || !m.content) continue;
+        this.store.saveMessage({ id: m.id, guild_id: guild.id, channel_id: t.id, author_id: m.author.id, author_name: m.member?.displayName ?? m.author.username, content: m.content, attachments: "[]", created_at: m.createdTimestamp, reply_to: null, filed: 2 });
+      }
+      const newest = msgs?.first();
+      if (newest) this.store.setLastBackfilled(t.id, newest.id);
+    }
+    return all;
+  }
+
+  /** Render a Dodo Daily PDF in the same one-at-a-time queue as other printouts. */
+  private paperFile(issue: Issue): Promise<AttachmentBuilder> {
+    const job = this.printChain.then(async () => new AttachmentBuilder((await this.paper.pdf(issue)).pdf, { name: `dodo-daily-${issue.planDate}.pdf` }));
+    this.printChain = job.catch(() => {});
+    return job;
+  }
+
+  /** Plan (or reuse) today's paper, send it where the reader picked, and advance the ledger once. */
+  private async deliverPaper(guild: Guild, member: GuildMember, trigger: IssueTrigger): Promise<void> {
+    const issue = await this.paper.issue(guild.id, member.id, trigger, await this.paperChannels(guild, member.id));
+    // Saturday evening and Sunday morning both plan Sunday: whichever ran first delivered it.
+    if (this.paper.paper.issue(issue.issueId)?.delivered_at) return;
+    const file = await this.paperFile(issue);
+    const results = await this.deliverPrintout(guild, member, file, 4, { note: paperNote(issue), components: issueControls(issue) });
+    this.paper.delivered(guild.id, member.id, issue, results);
   }
 
   // ───────────────────────── form reminders ─────────────────────────
@@ -2551,6 +2644,16 @@ export class Dodo implements ConnectorBackend {
       }
     }
     if (kind === "pr") {
+      if (parts[2] === "edition" && (parts[4] === "daily" || parts[4] === "classic")) {
+        this.paper.setEdition(guildId, uid, parts[4]);
+        const card = this.featureSetupCard(guild, uid, "printout");
+        if (card) return redraw(card);
+      }
+      if (parts[2] === "now" && this.paper.edition(guildId, uid) === "daily") {
+        await i.deferReply({ ephemeral: Boolean(i.guildId) });
+        const issue = await this.paper.issue(guildId, uid, { kind: "manual", eveningHour: this.config.eveningHour }, await this.paperChannels(guild, uid), { preview: true });
+        return void (await i.editReply({ content: `${paperNote(issue)}\n-# A sample: it doesn't count as delivered.`, files: [await this.paperFile(issue)] }));
+      }
       if (parts[2] === "now") {
         await i.deferReply({ ephemeral: Boolean(i.guildId) });
         const { file, pages } = await this.printout(guild, uid, this.today(), false);
@@ -3552,6 +3655,10 @@ export class Dodo implements ConnectorBackend {
       if (when !== slot) continue;
       const member = guild.members.cache.get(userId);
       if (!member) continue;
+      if (this.paper.edition(guild.id, userId) === "daily") {
+        await this.deliverPaper(guild, member, { kind: slot === "morning" ? "morning" : "evening" }).catch((e) => log("paper error", e));
+        continue;
+      }
       const day = slot === "morning" ? addDays(today, -1) : today;
       const { file, pages } = await this.printout(guild, userId, day, slot === "morning");
       await this.deliverPrintout(guild, member, file, pages);
@@ -3863,6 +3970,7 @@ export class Dodo implements ConnectorBackend {
       screenGoalMin: this.screen.user(guild.id, member.id)?.goal_min ?? 0,
       calendarOn: Boolean(this.calendar && this.store.calendarFor(guild.id, member.id)),
       printAuto: auto === "morning" || auto === "evening" ? auto : null,
+      paperEdition: this.paper.edition(guild.id, member.id),
       welcomeMade: ids.has(WELCOME_CHANNEL),
       recapShare: this.store.getState(`recap-share:${guild.id}:${member.id}`) === "1",
       recapDay: this.config.reviewDay,
@@ -4053,8 +4161,17 @@ export class Dodo implements ConnectorBackend {
         await i.editReply(await this.timelineView(guild, uid, this.today()));
         return;
       }
+      case "edition": {
+        this.paper.setEdition(guild.id, uid, arg === "daily" ? "daily" : "classic");
+        return show("day", arg === "daily" ? "🦤 Your printout is now **Dodo Daily** (four pages). Tap **Make a printout now** to see a sample." : "🖨️ Back to the classic one-sheet printout.");
+      }
       case "printnow": {
         await i.deferReply({ ephemeral: true });
+        if (this.paper.edition(guild.id, uid) === "daily") {
+          const issue = await this.paper.issue(guild.id, uid, { kind: "manual", eveningHour: this.config.eveningHour }, await this.paperChannels(guild, uid), { preview: true });
+          await i.editReply({ content: `${paperNote(issue)}\n-# A sample: it doesn't count as delivered.`, files: [await this.paperFile(issue)] });
+          return;
+        }
         const { file, pages } = await this.printout(guild, uid, this.today(), false);
         await i.editReply({ content: printNote(pages), files: [file] });
         return;
