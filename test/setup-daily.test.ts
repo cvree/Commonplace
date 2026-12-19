@@ -172,3 +172,15 @@ test("printout card asks where it goes: DMs, its channel, or both", () => {
   assert.deepEqual(ids, ["su:pr:where:g:dm", "su:pr:where:g:channel", "su:pr:where:g:both"]);
   assert.match(JSON.stringify(card.embeds[0]!.toJSON()), /Where should it go/);
 });
+
+import { isHumanMessage } from "../src/bot.js";
+
+test("Dodo never treats its own button replies as something you wrote", () => {
+  const bot = "111";
+  assert.ok(isHumanMessage({ author: { bot: false, id: "u1" }, webhookId: null, applicationId: null }, bot));
+  assert.ok(isHumanMessage({ author: { bot: true, id: "w1" }, webhookId: "w1", applicationId: null }, bot), "a shortcut webhook still counts");
+  assert.ok(!isHumanMessage({ author: { bot: true, id: bot }, webhookId: bot, applicationId: bot, interactionMetadata: { id: "x" } }, bot), "a reply to a button tap");
+  assert.ok(!isHumanMessage({ author: { bot: true, id: "w2" }, webhookId: "w2", applicationId: bot }, bot));
+  assert.ok(!isHumanMessage({ author: { bot: true, id: "w3" }, webhookId: "w3", applicationId: null, interactionMetadata: {} }, null));
+  assert.ok(!isHumanMessage({ author: { bot: true, id: "b2" }, webhookId: null, applicationId: null }, bot), "other bots");
+});
