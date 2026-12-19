@@ -485,6 +485,8 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
         `**Welcome channel:** ${ctx.welcomeMade ? "✅ it's there." : "a read-only channel with this guide's button and the FAQ, so new people can set themselves up."}`,
         "**Tidy the layout:** I group channels by life area and archive quiet ones. You see a preview first; nothing changes until you tap **Do it**, and `/garden undo` puts it back.",
         "**Redesign around what you use:** puts your busiest channels on top. Also preview first, one tap to undo.",
+        "**Same shape every week:** on Sundays channels you use move up inside your own categories, quiet ones go to the archive (and come back when you use them), and I DM you what moved with an Undo. A new channel that repeats one you have gets a \"use #that instead?\". `/tidy pin` keeps a channel in its spot.",
+        "**Merge two channels:** `/transfer` moves every message (and thread) from one into another, then offers to delete the old one.",
       ];
       if (ctx.inServer) {
         actions.push(

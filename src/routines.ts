@@ -62,12 +62,21 @@ import type { CheckinWeek } from "./recap.js";
 import { area as areaOf, collection as collectionOf, collectionForChannel } from "./collections.js";
 import type { Store } from "./db.js";
 import { sectionCategoryName, sectionOfCategory, ARCHIVE } from "./garden.js";
-import { parseTime } from "./life/guides.js";
+import { parseTime, localTime } from "./life/guides.js";
+import { datedLine, nameWords } from "./steward.js";
 import { addDays } from "./life/schedule.js";
 import { chartPng } from "./charts.js";
 import { localClock, discordTime } from "./time.js";
 import { trackerCard, type Card } from "./setup.js";
 import { FEATURES, PLUS, featureItem, itemFor, pickerPosts, postEmbed, postReactions, roleName, trackerItem, type PickItem, type PickerPost } from "./roles.js";
+
+const localDay = (timeZone: string, at: number) => localClock(timeZone, new Date(at)).date;
+
+/** A line that starts with a check-in's name: "weight 178.6", "Weight: 178.6". */
+function startsWithName(text: string, tr: Tracker): boolean {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^\\s*(${esc(tr.name)}|${esc(tr.id)})(?![a-z])`, "i").test(text);
+}
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
 
@@ -656,9 +665,13 @@ export class Routines {
    * Save an answer, update today's ask (so it stops waiting), and log it in the channel.
    * `fromChannelMessage`: they posted it in the log channel themselves, so it isn't posted again.
    */
-  async record(guild: Guild, userId: string, tr: Tracker, ans: Extract<Answer, { ok: true }>, source: "dm" | "channel" | "button" | "command", fromChannelMessage?: Message): Promise<{ entry: CheckinLog; line: string }> {
+  async record(guild: Guild, userId: string, tr: Tracker, ans: Extract<Answer, { ok: true }>, source: "dm" | "channel" | "button" | "command", fromChannelMessage?: Message, onDay?: string): Promise<{ entry: CheckinLog; line: string }> {
     const now = Date.now();
-    const { day, at } = takenAt(this.hooks.timezone, this.today(), ans.clock, now);
+    const today = this.today();
+    // A line with its own date ("12.17 weight 178 9am") logs on that day, at its time (or now / midday).
+    const { day, at } = onDay
+      ? { day: onDay, at: ans.clock ? localTime(this.hooks.timezone, onDay, ans.clock.hour, ans.clock.minute) : onDay === today ? now : localTime(this.hooks.timezone, onDay, 12, 0) }
+      : takenAt(this.hooks.timezone, today, ans.clock, now);
     const entry = this.checkins.log({ guild_id: guild.id, user_id: userId, tracker_id: tr.id, day, value: ans.value, text: ans.text, unit: ans.unit, taken_at: ans.clock || tr.askTime ? at : null, logged_at: now, source });
     const history = this.checkins.logs(guild.id, userId, tr.id, addDays(day, -30));
     const trend = trendLine(tr, history, entry);
@@ -761,21 +774,95 @@ export class Routines {
     return !this.isPrivate(guild.id, userId, tr) && chId ? `\n_Also in <#${chId}>._` : "";
   }
 
-  /** A post in a check-in's own channel ("182.4 at 7am" in #weight). True if it was logged. */
+  /**
+   * A post in a channel a check-in logs to ("182.4 at 7am" in #weight, or "12.18 weight 178.6 10:20am" in #skin-track).
+   * True if it was logged. Several check-ins can share one channel; a line that starts with a date logs on that day.
+   */
   async onChannelMessage(m: Message): Promise<boolean> {
     if (!m.guild) return false;
-    const tr = this.checkins.trackers(m.guild.id).find((x) => this.store.getState(`ck-chan:${m.guild!.id}:${x.id}`) === m.channelId);
-    if (!tr) return false;
-    // In a channel Dodo made for it, anyone's number is a log. In a channel of yours that it shares,
-    // only people who have the check-in on, so everyday chat there stays chat.
-    const dodoMade = this.store.getState(`ck-made:${m.channelId}`) === tr.id;
-    const on = this.checkins.isOn(m.guild.id, m.author.id, tr.id);
-    if (!on && (!dodoMade || tr.kind === "text")) return false;
-    const ans = parseAnswer(tr, m.content);
-    if (!ans.ok) return false;
-    if (tr.kind !== "text" && tr.kind !== "yesno" && !/\d/.test(m.content)) return false;
-    await this.record(m.guild, m.author.id, tr, ans, "channel", m);
-    return true;
+    const guildId = m.guild.id;
+    const here = this.checkins.trackers(guildId).filter((x) => this.store.getState(`ck-chan:${guildId}:${x.id}`) === m.channelId);
+    if (!here.length) return false;
+    const dated = datedLine(m.content, this.today());
+    const body = dated?.rest ?? m.content;
+    for (const tr of here) {
+      // In a channel Dodo made for it, anyone's number is a log. In a channel of yours that it shares
+      // (you pointed the check-in there), a line has to start with the check-in's name ("weight 178.6"),
+      // so "12.17 food: 3 spoonfuls" stays a note. Elsewhere, only people who have the check-in on.
+      const dodoMade = this.store.getState(`ck-made:${m.channelId}`) === tr.id;
+      const shared = !dodoMade && this.store.getState(`ck-shared:${m.channelId}:${tr.id}`) === "1";
+      const on = this.checkins.isOn(guildId, m.author.id, tr.id);
+      if (!dodoMade && !shared && !on) continue;
+      if (dodoMade && !on && tr.kind === "text") continue;
+      // A channel named for the check-in (#weight) takes bare numbers; a shared one wants the name first.
+      const ownName = "name" in m.channel && m.channel.name === tr.channel;
+      if (!dodoMade && !ownName && !startsWithName(body, tr)) continue;
+      const ans = parseAnswer(tr, body);
+      if (!ans.ok) continue;
+      if (tr.kind !== "text" && tr.kind !== "yesno" && !/\d/.test(body)) continue;
+      await this.record(m.guild, m.author.id, tr, ans, "channel", m, dated?.day);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Log a check-in in a channel of yours instead of its own (weight in #skin-track). Lines already in that
+   * channel that log it ("12.18 weight 178.6 10:20am") are added to your history, skipping days already logged.
+   */
+  async pointTracker(guild: Guild, trackerId: string, channelId: string): Promise<{ tr: Tracker; imported: number } | null> {
+    const tr = this.checkins.tracker(guild.id, trackerId);
+    if (!tr) return null;
+    this.store.setState(`ck-chan:${guild.id}:${tr.id}`, channelId);
+    if (this.store.getState(`ck-made:${channelId}`) !== tr.id) this.store.setState(`ck-shared:${channelId}:${tr.id}`, "1");
+    // Anyone with it on who kept it in DMs only because there was no channel now logs here too.
+    return { tr, imported: this.importHistory(guild.id, tr, [channelId]) };
+  }
+
+  /** Read old dated log lines from saved messages into check-in history. Returns how many were added. */
+  importHistory(guildId: string, tr: Tracker, channelIds: string[]): number {
+    let n = 0;
+    const today = this.today();
+    const rows = this.store.messagesInChannels(channelIds, 5000).sort((a, b) => a.created_at - b.created_at);
+    for (const row of rows) {
+      for (const line of row.content.split(/\n+/)) {
+        const dated = datedLine(line, today);
+        const body = dated?.rest ?? line;
+        if (!startsWithName(body, tr)) continue;
+        const ans = parseAnswer(tr, body);
+        if (!ans.ok || (tr.kind === "number" && ans.value === null)) continue;
+        const day = dated?.day ?? localDay(this.hooks.timezone, row.created_at);
+        if (this.checkins.loggedOn(guildId, row.author_id, tr.id, day)) continue;
+        const at = ans.clock ? localTime(this.hooks.timezone, day, ans.clock.hour, ans.clock.minute) : row.created_at;
+        this.checkins.log({ guild_id: guildId, user_id: row.author_id, tracker_id: tr.id, day, value: ans.value, text: ans.text, unit: ans.unit, taken_at: ans.clock ? at : null, logged_at: row.created_at, source: "import" });
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Check-ins and the channel each logs to, for spotting a new channel that repeats one. */
+  trackerHomes(guild: Guild): { words: string[]; label: string; channelId: string; trackerId: string }[] {
+    const out: { words: string[]; label: string; channelId: string; trackerId: string }[] = [];
+    for (const tr of this.checkins.trackers(guild.id)) {
+      const id = this.store.getState(`ck-chan:${guild.id}:${tr.id}`);
+      if (!id || !guild.channels.cache.has(id)) continue;
+      out.push({ words: [...new Set([...nameWords(tr.name), ...nameWords(tr.id), ...nameWords(tr.channel)])], label: `${tr.emoji} ${tr.name}`, channelId: id, trackerId: tr.id });
+    }
+    return out;
+  }
+
+  /**
+   * Check-ins whose log channel is this one. A channel named for a check-in (#weight) counts too while that
+   * check-in hasn't logged anywhere else yet, so moving #weight away also moves where weight logs.
+   */
+  trackersIn(guild: Guild, channelId: string): Tracker[] {
+    const name = (guild.channels.cache.get(channelId) as { name?: string } | undefined)?.name;
+    return this.checkins.trackers(guild.id).filter((x) => {
+      const saved = this.store.getState(`ck-chan:${guild.id}:${x.id}`);
+      if (saved === channelId) return true;
+      return !!name && x.channel === name && (!saved || !guild.channels.cache.has(saved));
+    });
   }
 
   // ───────────────────────── making your own ─────────────────────────
@@ -1129,6 +1216,25 @@ export class Routines {
         if (!this.checkins.user(guild.id, i.user.id, tr.id)) this.checkins.setOn(guild.id, i.user.id, tr, true, this.today());
         this.checkins.setAskAt(guild.id, i.user.id, tr.id, hhmm(c));
         return void i.reply({ content: `⏰ ${tr.emoji} **${tr.name}**: I'll ask at **${prettyTime(hhmm(c))}**.`, ephemeral: true });
+      }
+      case "where": {
+        const tr = pickTracker();
+        const ch = i.options.getChannel("channel", true);
+        if (ch.type !== ChannelType.GuildText && ch.type !== ChannelType.PublicThread && ch.type !== ChannelType.PrivateThread) {
+          return void i.reply({ content: "Pick a text channel or a thread.", ephemeral: true });
+        }
+        const done = await this.pointTracker(guild, tr.id, ch.id);
+        if (this.checkins.user(guild.id, i.user.id, tr.id)) this.checkins.setPrivate(guild.id, i.user.id, tr.id, false);
+        const imported = done?.imported ?? 0;
+        return void i.reply({
+          content: [
+            `📍 ${tr.emoji} **${tr.name}** now logs in <#${ch.id}>. Write lines like \`${this.today().slice(5).replace("-", ".")} ${tr.id} ${example(tr)}\` there and I'll log them; other notes there stay notes.`,
+            imported ? `📈 Found **${imported}** earlier ${tr.name.toLowerCase()} line${imported === 1 ? "" : "s"} there and added them to your history.` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          ephemeral: true,
+        });
       }
       case "list":
         return void i.reply({ content: this.listText(guild.id, i.user.id), ephemeral: true });

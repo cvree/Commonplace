@@ -73,6 +73,17 @@ Channels you already have are skipped. Each new channel gets a topic and a short
 
 Same rules as the gardener: a preview first, nothing changes until you tap **Redesign it**, who can see what never changes, and **Undo** (or `/garden undo`) puts back names, places, order and topics, removes the guide and intros, and removes new channels nobody used.
 
+## The steward: the same shape every week (`/tidy`, `/transfer`)
+
+The gardener sorts by life area. The steward keeps **your** layout steady once it's how you like it. It never moves a channel into a different live category.
+
+- **Every Sunday around 6 PM** (on by default, `/tidy settings auto:false` to stop): inside each category, channels in active use (8+ messages in 30 days) move up and quiet ones sink, keeping their order otherwise. A channel with no message for 60 days (`quiet_days`) goes to 🗄️ Archive, as long as its category keeps one channel. An archived channel you use again goes back to the category it came from. Dodo DMs you what moved, with **Undo**.
+- **Never moved:** channels pinned with `/tidy pin`, Dodo's own channels (welcome, inbox, today, ask, recap, server guide, printouts), check-in log channels, private channels.
+- **New channels get a look.** If a new channel repeats one you have (same words, synonyms like food/meals or gym/workouts, or a check-in that already logs elsewhere, like a new #weight when weight logs in #skin-track), Dodo posts in it: *Use #skin-track instead*, *Bring back #meals instead* (from the archive), or *Keep*. Anything already posted moves over. `/tidy settings check_new:false` turns this off.
+- **Archive weeding** (`/tidy archive`, and a button in the Sunday DM): never-used archived channels, archived twins of a live channel, and nearly-empty ones quiet for 4+ months. Each is one tap: **Merge** (moves every message, then deletes) or **Delete**, each with a second "are you sure". "Keep the rest" stops it asking.
+- **`/transfer from to`** moves every message from a channel or thread into another, oldest first, as forwarded messages that keep their original date, under a "Moved here from #…" line. Threads come along as threads of the same name. Check-ins that logged in the old channel log in the new one, and their dated lines there ("12.18 weight 178.6 10:20am") are added to the chart. Then: **Delete**, **Archive** or **Keep** the old one.
+- **`/checkin where`** points a check-in at a channel you already use. In a shared channel a line has to start with the check-in's name (an optional date first), so notes stay notes.
+
 ## Check-ins
 
 Each person taps **Start all 52** (or **Start with 12 basics** ⭐) on the card in #today, or runs `/life start`.
