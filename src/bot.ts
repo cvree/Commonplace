@@ -105,6 +105,7 @@ import {
   type GuideProgress,
 } from "./guide.js";
 import { whenLabel } from "./when.js";
+import { Steward } from "./tidy.js";
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
 const DAY = 86_400_000;
@@ -168,7 +169,16 @@ export class Dodo implements ConnectorBackend {
       enabled: { fitbit: Boolean(config.fitbit) },
     });
     this.fitbit = config.fitbit ? new FitbitClient(config.fitbit) : null;
+    this.steward = new Steward(() => this.client, store, {
+      timezone: config.timezone,
+      quietDays: config.quietDays,
+      routines: this.routines,
+      undo: (guild) => this.undoLayout(guild),
+    });
   }
+
+  /** The weekly tidy, new-channel checks, archive weeding and /transfer. */
+  readonly steward: Steward;
 
   /** Daily check-ins by DM and the pick-your-routines role menu. */
   readonly routines: Routines;
@@ -228,6 +238,7 @@ export class Dodo implements ConnectorBackend {
     c.on(Events.GuildMemberUpdate, (before, after) => this.routines.onMemberUpdate(before, after).catch((e) => log("role sync error", e)));
     c.on(Events.ChannelCreate, (ch) => {
       if (isStorable(ch)) this.store.upsertChannel(ch.id, ch.guildId, ch.name, defaultModeFor(ch.name));
+      this.steward.onChannelCreate(ch).catch((e) => log("new channel check error", e));
     });
     c.on(Events.GuildCreate, (g) => this.syncGuild(g).catch((e) => log("guild sync error", e)));
     c.on(Events.PresenceUpdate, (_, p) => {
@@ -250,6 +261,7 @@ export class Dodo implements ConnectorBackend {
     setInterval(() => this.dailyTick().catch((e) => log("daily DM error", e)), 60_000);
     setInterval(() => this.gameTick().catch((e) => log("game time error", e)), 60_000);
     setInterval(() => this.routines.tick().catch((e) => log("check-in error", e)), 60_000);
+    setInterval(() => this.steward.tick().catch((e) => log("tidy error", e)), 60_000);
     this.games.closeStale(); // sessions cut off while the bot was offline end where they were last seen
     void this.runBacklog();
     for (const guild of this.client.guilds.cache.values()) await this.syncGuild(guild);
@@ -889,6 +901,14 @@ export class Dodo implements ConnectorBackend {
         if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
       });
     }
+    if (i.isButton() && i.customId.startsWith("td:")) {
+      return this.steward.onButton(i).catch(async (err) => {
+        log("tidy button error", err);
+        const msg = { content: this.friendlyError(err), ephemeral: true };
+        if (i.replied || i.deferred) await i.followUp(msg).catch(() => {});
+        else await i.reply(msg).catch(() => {});
+      });
+    }
     if (i.isButton() && i.customId.startsWith("tour:")) return this.onTourButton(i);
     if (i.isStringSelectMenu() && i.customId.startsWith("pk:")) return this.onPickMenu(i);
     if (i.isButton()) {
@@ -952,6 +972,9 @@ export class Dodo implements ConnectorBackend {
       case "checkin":
       case "roles":
         return this.routines.runCommand(i, () => this.ensureWelcome(guild, true));
+      case "tidy":
+      case "transfer":
+        return this.steward.runCommand(i);
       case "setup":
       case "garden": {
         if (i.commandName === "garden" && i.options.getSubcommand() === "undo") {

@@ -536,7 +536,7 @@ export function takeSnapshot(guild: Guild): Snapshot {
 }
 
 /** Move a channel without touching who can see it. */
-async function moveKeepingAccess(ch: GuildChannel, parentId: string | null): Promise<void> {
+export async function moveKeepingAccess(ch: GuildChannel, parentId: string | null): Promise<void> {
   const before = saveOverwrites(ch);
   await ch.setParent(parentId, { lockPermissions: false, reason: "Dodo gardener" });
   if (JSON.stringify(saveOverwrites(ch)) !== JSON.stringify(before)) {

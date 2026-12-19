@@ -35,6 +35,50 @@ export const commandData = [
     )
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
   new SlashCommandBuilder()
+    .setName("tidy")
+    .setDescription("Keep the server in the same shape: used channels rise, quiet ones archive, the archive stays lean")
+    .addSubcommand((s) => s.setName("now").setDescription("Show this week's tidy now (nothing moves until you tap)"))
+    .addSubcommand((s) => s.setName("archive").setDescription("Weed the archive: merge or delete dead channels (you pick each one)"))
+    .addSubcommand((s) =>
+      s
+        .setName("pin")
+        .setDescription("Keep a channel in its exact spot, never archived")
+        .addChannelOption((o) => o.setName("channel").setDescription("The channel").setRequired(true).addChannelTypes(ChannelType.GuildText, ChannelType.GuildForum)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("unpin")
+        .setDescription("Let a pinned channel move with use again")
+        .addChannelOption((o) => o.setName("channel").setDescription("The channel").setRequired(true).addChannelTypes(ChannelType.GuildText, ChannelType.GuildForum)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("settings")
+        .setDescription("Weekly auto-tidy, how long before a channel counts as quiet, and new-channel checks")
+        .addBooleanOption((o) => o.setName("auto").setDescription("Tidy every Sunday evening by itself (one tap undoes it)"))
+        .addIntegerOption((o) => o.setName("quiet_days").setDescription("Days without a message before a channel archives (default 60)").setMinValue(14).setMaxValue(365))
+        .addBooleanOption((o) => o.setName("check_new").setDescription("Look at each new channel and suggest an existing one if it repeats it")),
+    )
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder()
+    .setName("transfer")
+    .setDescription("Move every message from one channel or thread into another, then delete or archive the old one")
+    .addChannelOption((o) =>
+      o
+        .setName("from")
+        .setDescription("The channel or thread to empty")
+        .setRequired(true)
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.PublicThread, ChannelType.PrivateThread, ChannelType.AnnouncementThread),
+    )
+    .addChannelOption((o) =>
+      o
+        .setName("to")
+        .setDescription("Where the messages go")
+        .setRequired(true)
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.PublicThread, ChannelType.PrivateThread, ChannelType.AnnouncementThread),
+    )
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+  new SlashCommandBuilder()
     .setName("life")
     .setDescription("Your 52 life systems")
     .addSubcommand((s) => s.setName("board").setDescription("All your systems by life area, with this week's check-offs"))
@@ -229,6 +273,15 @@ export const commandData = [
         .setDescription("Change when I ask")
         .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true))
         .addStringOption((o) => o.setName("at").setDescription("e.g. 7:30am").setRequired(true)),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName("where")
+        .setDescription("Log a check-in in a channel you already use (like weight in #skin-track)")
+        .addStringOption((o) => o.setName("what").setDescription("Which check-in").setRequired(true).setAutocomplete(true))
+        .addChannelOption((o) =>
+          o.setName("channel").setDescription("Where it logs").setRequired(true).addChannelTypes(ChannelType.GuildText, ChannelType.PublicThread, ChannelType.PrivateThread),
+        ),
     )
     .addSubcommand((s) => s.setName("list").setDescription("Your check-ins, when I ask, and how many days this week"))
     .addSubcommand((s) =>
