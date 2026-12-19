@@ -190,7 +190,7 @@ Each channel has a mode:
 | Reels only get a short summary | Instagram often blocks servers. Optional: export Instagram cookies from a logged-in browser to a `cookies.txt` file on the server and set `YT_DLP_COOKIES=/home/you/dodo/cookies.txt`. Use a cookies file only from your own account, and know Instagram may flag automated access. |
 | Lists don't pin | Give the bot's role **Pin Messages** in Server Settings → Roles |
 | Tidy-up says some steps didn't work | Give the bot's role **Manage Channels** and **Manage Roles**, and drag it above other roles in Server Settings → Roles |
-| Charts or the printout have empty boxes instead of words | The server is missing a font. Run `bash deploy/update.sh` (it installs one), or `sudo apt-get install -y fonts-dejavu-core`. |
+| Charts or the printout have empty boxes instead of words | Dodo's fonts live in `assets/fonts` and ship with the code. Run `bash deploy/update.sh` to pull them; if the folder is missing, `git status` will show why. |
 | The printout's news section is empty | Wikipedia's free feed didn't answer; the puzzles still print. It tries again on the next printout. |
 | Game time shows nothing | Turn on **Presence Intent** (step 1.2) and restart; `/status` shows whether it's on. Each person also needs Discord's **Settings → Activity Privacy → Share your detected activities** on, and `/games on`. |
 | No check-ins | Did you tap **Start** in #today (or run `/life start`)? Check-ins come at `MORNING_HOUR` and `EVENING_HOUR` in your `TIMEZONE`. |

@@ -20,7 +20,7 @@ if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split("."
   sudo apt-get install -y nodejs
 fi
 
-echo "== Installing fonts (for charts and the printout)"
+echo "== Installing a fallback font (the printout ships its own in assets/fonts)"
 sudo apt-get install -y -qq fonts-dejavu-core >/dev/null
 
 echo "== Installing yt-dlp (for Instagram/TikTok reels)"

@@ -4191,6 +4191,6 @@ function hasImage(m: Message): boolean {
 
 /** How to print it, in plain words. */
 function printNote(pages: number): string {
-  const sheets = pages > 2 ? "2 sheets this time (Sunday edition or a busy day)" : "1 sheet";
+  const sheets = pages > 2 ? "2 sheets today (it's the Sunday edition)" : "1 sheet";
   return `🖨️ **Your Dodo Daily is ready.** Open the file, tap **Share → Print**, and pick **double-sided** (flip on long edge): ${sheets}.`;
 }
