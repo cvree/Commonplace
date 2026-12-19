@@ -112,6 +112,22 @@ const DAY = 86_400_000;
 const breather = () => new Promise<void>((resolve) => setTimeout(resolve, 25));
 
 /** Text channels and threads the bot can store messages from. */
+/**
+ * A message from a person, or from a webhook someone set up (shortcuts, AI-chat logs). Not Dodo's own replies:
+ * a reply to a button tap also comes with a webhook id (the app's own), and treating those as yours made Dodo
+ * answer itself ("🗑️ Removed Kurbo." got searched like a question).
+ */
+export function isHumanMessage(
+  m: { author: { bot: boolean; id: string }; webhookId: string | null; applicationId: string | null; interactionMetadata?: unknown; interaction?: unknown },
+  botId: string | null,
+): boolean {
+  if (!m.author.bot) return true;
+  if (!m.webhookId) return false;
+  if (botId && (m.author.id === botId || m.webhookId === botId || m.applicationId === botId)) return false;
+  if (m.interactionMetadata || m.interaction) return false;
+  return true;
+}
+
 function isStorable(ch: GuildBasedChannel): boolean {
   return [
     ChannelType.GuildText,
@@ -314,7 +330,7 @@ export class Dodo implements ConnectorBackend {
   // ───────────────────────── incoming messages ─────────────────────────
 
   private isHuman(m: Message): boolean {
-    return !m.author.bot || Boolean(m.webhookId); // webhooks = shortcuts and AI-chat logs
+    return isHumanMessage(m, this.client.user?.id ?? null);
   }
 
   /** Store a message. Returns true if it was new. History messages are queued for slow background filing. */

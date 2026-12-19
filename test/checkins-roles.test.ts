@@ -304,7 +304,8 @@ test("the weight check-in: asks at its time, logs the answer with the time, and 
   await routines.tick();
   assert.equal(dms.length, 1, "asked once");
 
-  const reply = dm("182.4 at 7:10am", dms[0]!.id);
+  // A time that has always passed today, so the test doesn't depend on the hour it runs (it failed before 7:10 UTC).
+  const reply = dm("182.4 at 12:01am", dms[0]!.id);
   assert.equal(await routines.onDirectMessage(reply.m, guild), true);
   assert.match(reply.replies[0]!, /182\.4 lb/);
   assert.match(reply.replies[0]!, /weighed in <t:\d+:t>/);
