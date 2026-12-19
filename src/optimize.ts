@@ -318,7 +318,7 @@ export function renderGuide(sections: GuideSection[]): string {
     }
     lines.push("");
   }
-  lines.push("Run `/optimize` any time to redesign around what you use, and `/garden undo` to go back.");
+  lines.push("Every Sunday I move channels you use up and quiet ones to the archive (`/tidy`). `/transfer` merges one channel into another. `/optimize` redesigns around what you use, and `/garden undo` goes back.");
   const text = lines.join("\n");
   return text.length <= 1990 ? text : `${text.slice(0, 1970)}\n…`;
 }

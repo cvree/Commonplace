@@ -372,6 +372,13 @@ export class Store {
     this.db.prepare("UPDATE channels SET last_backfilled_id = ? WHERE id = ?").run(messageId, id);
   }
 
+  /** After a channel's messages were moved into another one: what Dodo saved from it now belongs there. */
+  moveChannelMessages(fromId: string, toId: string): number {
+    const r = this.db.prepare("UPDATE messages SET channel_id = ? WHERE channel_id = ?").run(toId, fromId);
+    this.db.prepare("UPDATE metrics SET channel_id = ? WHERE channel_id = ?").run(toId, fromId);
+    return Number(r.changes);
+  }
+
   /** Delete everything saved from a channel (used when a channel is switched off). */
   forgetChannel(id: string): void {
     const ids = (

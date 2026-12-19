@@ -8,7 +8,7 @@ Post anything (a thought, an Instagram reel, a YouTube link, a quote, a gift ide
 - **summarizes links** into plain-English takeaways with the source link
 - **remembers everything** and answers questions with jump links to the original messages
 - **plans with you**: reminders, Google Calendar, and a weekly review every Sunday with charts
-- **organizes your life into 7 areas**: Body, Heart, Mind, People, Work, Money, Home. Your server is sorted to match, quiet channels are archived, and a monthly gardener keeps it tidy. Always previewed, always undoable.
+- **organizes your life into 7 areas**: Body, Heart, Mind, People, Work, Money, Home. Your server is sorted to match, quiet channels are archived, and a monthly gardener keeps it tidy. Every Sunday the **steward** keeps your own categories in the same shape: channels you use move up, quiet ones go to the archive (and come back when you use them), a new channel that repeats one you have gets a "use #that instead?", and the archive gets weeded. `/transfer` moves every message from one channel or thread into another, then offers to delete the old one. Always undoable.
 - **runs 52 life systems with you**: a morning and evening check-in with tap-to-check habits, one-time setups 2 at a time, weekly, monthly and yearly routines on their day, and a weekly recap
 - **sees your photos and numbers**: skin selfies, screenshots, "slept 7h" become searchable and chartable
 - **tracks your game time**: opt in with `/games on` and Dodo logs when you play what, with a weekly summary only you see
