@@ -4,7 +4,7 @@
 import { seeded } from "../puzzles.js";
 import { addDays } from "../life/schedule.js";
 import { apDate, dateLine, daysBetween, weekdayName } from "./dates.js";
-import { clubIdea, pickListings, type EventCandidate } from "./events.js";
+import { clubIdea, laterThisWeek, pickListings, type EventCandidate } from "./events.js";
 import { Freshness, pickGameType } from "./freshness.js";
 import { comingUp, openTasks, scheduleRows, type Commitment } from "./commitments.js";
 import { allItems, plannerGoals, rankGoals, type GoalSheet } from "./goals.js";
@@ -17,7 +17,7 @@ import { RESERVE } from "./stories.js";
 import type { LedgerRow } from "./store.js";
 import type { IssueDates } from "./dates.js";
 import { EDITION_VERSION, type Evidence, type FoldAnswer, type Forecast, type HuntMode, type Issue, type LedgerItem, type Story, type Subject, type WordFitScene, type WordHuntEntry } from "./types.js";
-import { huntToken, letter, pickTerms, sceneFor, SCENES, termKey, type QuizRecord, type Term } from "./vocab.js";
+import { definitionScene, huntToken, letter, pickTerms, sceneFor, SCENES, termKey, type QuizRecord, type Term } from "./vocab.js";
 import { makeHunt } from "./wordhunt.js";
 
 export interface SavedSignal {
@@ -181,7 +181,13 @@ export function planIssue(inp: PaperInputs): Issue {
   const yesterdaySubjects = new Set(f.yesterday("subject"));
   const yesterdayAngles = new Set(f.yesterday("angle"));
   const yesterdayFigures = new Set(f.yesterday("figure"));
-  const candidates = RESERVE.filter((s) => f.fresh("story", s.id, s.headline) && !less.has(`story:${s.id}`) && !less.has(`subject:${s.subject}`));
+  const allowed = RESERVE.filter((s) => !less.has(`story:${s.id}`) && !less.has(`subject:${s.subject}`));
+  const freshPool = allowed.filter((s) => f.fresh("story", s.id, s.headline));
+  // If a long stretch without news empties the fresh pool, reuse the stories printed longest ago (never yesterday's),
+  // and say so in the private key, instead of failing to print.
+  const reuse = freshPool.length >= 3 ? [] : allowed.filter((s) => !freshPool.includes(s) && (f.lastUsed("story", s.id) ?? 99) > 1).sort((a, b) => (f.lastUsed("story", b.id) ?? 99) - (f.lastUsed("story", a.id) ?? 99)).slice(0, 3 - freshPool.length);
+  const candidates = [...freshPool, ...reuse];
+  if (reuse.length) privateKey.push({ section: "Story reserve", lines: [`Fresh reserve ran low; reused the oldest: ${reuse.map((s) => s.id).join(", ")}.`] });
   const scored = candidates.map((s) => {
     const g = subjectScore(s, goalTexts);
     const sv = subjectScore(s, saveTexts);
@@ -219,7 +225,9 @@ export function planIssue(inp: PaperInputs): Issue {
   // The best story leads page 2 unless it's the illustrated one, which needs page 3's figure space.
   const p3Story = p3.s;
   // A short second piece for page 2, used only if the layout has room (fitIssue drops it otherwise).
-  const secondPick = scored.find((x) => x.s !== p3Story && x.s !== p2Story && x.s.subject !== p2Story.subject && x.s.subject !== p3Story.subject);
+  // Spend the reserve on a second piece only when news led page 2 or there's plenty left for the days ahead.
+  const spendSecond = p2Story.freshness === "current" || freshPool.length >= 24;
+  const secondPick = spendSecond ? scored.find((x) => x.s !== p3Story && x.s !== p2Story && x.s.subject !== p2Story.subject && x.s.subject !== p3Story.subject && freshPool.includes(x.s)) : undefined;
   const second = secondPick?.s;
   if (p3.hit) evidence.push({ ref: "story:p3", source: p3.hit.role, channelId: p3.hit.channelId, messageId: p3.hit.messageId, excerpt: p3.hit.text.slice(0, 120), reason: p3.reasons.join("; ") });
   evidence.push({ ref: "story:p2", source: p2Story.freshness === "current" ? "news" : "reserve", reason: p2Reason.join("; ") || "fresh topic for the week" });
@@ -272,10 +280,13 @@ export function planIssue(inp: PaperInputs): Issue {
   // ── Vocabulary: hunt + "Which word fits?" ──
   const saved = inp.vocab.filter((v) => v.saved);
   const storyTerms = [...(STORY_TERMS[p2Story.id] ?? []), ...(STORY_TERMS[p3Story.id] ?? [])];
-  const { picked, review } = pickTerms(saved, [...storyTerms, ...BIO_TERMS.sort(() => rnd() - 0.5)], f, inp.quizHistory, seed, 12);
+  const { picked, review } = pickTerms(saved, [...storyTerms, ...BIO_TERMS.sort(() => rnd() - 0.5)], f, inp.quizHistory, seed, 18);
   const lastModes = new Set(f.yesterday("hunt-mode"));
-  const modes: HuntMode[] = (["saved", "clues", "message", "definitions"] as HuntMode[]).filter((m) => !lastModes.has(m));
-  const mode = modes[Math.floor(rnd() * modes.length)]!;
+  const preEntries = picked.filter((t) => t.definition && huntToken(t.term, 13) === t.term.toUpperCase().replace(/[^A-Z]/g, ""));
+  // Definition-first needs 10+ fully hidden, defined words, and must not lock out a word that's due for review.
+  const canDefine = preEntries.length >= 10 && review.every((k) => preEntries.some((t) => t.key === k));
+  const modes: HuntMode[] = (["saved", "clues", "message", "definitions"] as HuntMode[]).filter((m) => !lastModes.has(m) && (m !== "definitions" || canDefine));
+  const mode = modes[Math.floor(rnd() * modes.length)] ?? "clues";
   const size = 15;
   const entries: WordHuntEntry[] = [];
   for (const t of picked) {
@@ -290,8 +301,8 @@ export function planIssue(inp: PaperInputs): Issue {
   const questions = withDefs.slice(0, 3).map((e) => ({ q: e.clue!.replace(/\.$/, ""), a: e.term }));
   // Definition-first needs a definition for every word, and the whole term hidden (no partial phrases).
   const fullDefs = entries.filter((e) => e.clue && e.token === e.term.toUpperCase().replace(/[^A-Z]/g, ""));
-  const useDefs = mode === "definitions" && fullDefs.length >= 9;
-  const hunt = makeHunt({ mode: mode === "definitions" && !useDefs ? "saved" : mode, size, entries: useDefs ? fullDefs : entries, message: msg.word, messageHint: msg.hint, questions }, seed);
+  const useDefs = mode === "definitions" && fullDefs.length >= 10;
+  const hunt = makeHunt({ mode: mode === "definitions" && !useDefs ? (["clues", "message", "saved"] as HuntMode[]).find((m) => !lastModes.has(m))! : mode, size, entries: useDefs ? fullDefs : entries, message: msg.word, messageHint: msg.hint, questions }, seed);
   ledger.push({ kind: "hunt-mode", key: hunt.mode });
   for (const e of hunt.entries) {
     ledger.push({ kind: "vocab", key: termKey(e.term) });
@@ -307,12 +318,18 @@ export function planIssue(inp: PaperInputs): Issue {
   for (const k of Object.keys(SCENES).sort(() => rnd() - 0.5)) if (!fitPool.some((t) => t.key === k)) fitPool.push({ key: k, term: SCENES[k]![0]!.scene ? titleTerm(k) : k, saved: false });
   const scenes: (WordFitScene & { sceneId: string })[] = [];
   const usedAnswers: number[] = [];
-  for (const t of fitPool) {
+  // Fresh scenes first; if the bank runs thin, scenes not printed in the last 5 days (seeing a word again is fine).
+  const recent10 = new Set(f.recent("vocab", 5).map((r) => r.key).filter((k) => k.includes("#")));
+  const reviewFirst = fitPool.filter((t) => review.includes(t.key));
+  const passes = [...reviewFirst.map((t) => [t, recentScenes] as const), ...reviewFirst.map((t) => [t, recent10] as const), ...fitPool.map((t) => [t, recentScenes] as const), ...fitPool.map((t) => [t, recent10] as const)];
+  for (const [t, avoid] of passes) {
     if (scenes.length >= 4) break;
     if (scenes.some((s) => termKey(s.term) === t.key)) continue;
     // Don't give away a "Can you name it?" answer on page 3 (review words are the exception: seeing them twice is the point).
     if (!review.includes(t.key) && questions.some((q) => termKey(q.a) === t.key)) continue;
-    const sc = sceneFor(t, saved, rnd, recentScenes);
+    // A missed word due for review always comes back: a fresh scene, else a definition question, else the same scene again.
+    const isReviewPass = avoid === recent10 && review.includes(t.key);
+    const sc = sceneFor(t, saved, rnd, avoid) ?? (isReviewPass ? (definitionScene(t, saved, rnd) ?? sceneFor(t, saved, rnd, new Set())) : null);
     if (!sc) continue;
     // Vary the correct letter: no letter more than twice.
     if (usedAnswers.filter((a) => a === sc.answer).length >= 2) {
@@ -324,6 +341,18 @@ export function planIssue(inp: PaperInputs): Issue {
     usedAnswers.push(sc.answer);
     scenes.push(sc);
     ledger.push({ kind: "vocab", key: sc.sceneId });
+  }
+
+  // A scene's wrong choices must not be another scene's answer (it would give that one away).
+  const answers = scenes.map((x) => termKey(x.term));
+  const spare = [...saved.map((t) => t.term), ...Object.values(SCENES).flatMap((v) => v.flatMap((x) => x.near))];
+  for (const sc of scenes) {
+    sc.choices = sc.choices.map((c, i) => {
+      if (i === sc.answer || !answers.includes(termKey(c)) || termKey(c) === termKey(sc.term)) return c;
+      const phrase = sc.term.includes(" ");
+      const alt = spare.find((x) => x.includes(" ") === phrase && !answers.includes(termKey(x)) && !sc.choices.some((y) => termKey(y) === termKey(x)));
+      return alt ? alt[0]!.toUpperCase() + alt.slice(1) : c;
+    });
   }
 
   // ── Page 4 small games. ──
@@ -379,7 +408,7 @@ export function planIssue(inp: PaperInputs): Issue {
     timeZone: d.timeZone,
     sunday: d.sunday,
     planner: { weekday: weekdayName(d.planDate), dateLine: dateLine(d.planDate), place: inp.place, forecast: inp.forecast, goals, tasks, schedule, coming, footer },
-    news: { lead: p2Story, listings: lp.listings, brief: club ? { line: `${club.title}. ${club.text}` } : undefined, second },
+    news: { lead: p2Story, listings: [...lp.listings].sort((a, b) => a.start - b.start), brief: club ? { line: `${club.title}. ${club.text}` } : undefined, second, later: laterThisWeek(inp.events, d.planDate, d.timeZone, new Set(lp.listings.map((l) => l.id)), interests) },
     discover: { story: p3Story, hunt: { mode: hunt.mode, size: hunt.size, grid: hunt.grid, entries: hunt.entries, message: hunt.message, messageHint: hunt.messageHint, key: hunt.key, questions: hunt.questions, ...(hunt.mode === "message" ? { circled: hunt.circled } : {}) } },
     scratch: {
       title: `THE ${weekdayName(d.planDate).toUpperCase()} SCRATCHPAD`,
@@ -397,6 +426,14 @@ export function planIssue(inp: PaperInputs): Issue {
     ledger,
     sampleNote: inp.sampleNote,
   };
+}
+
+/** Club-idea cooldown state from the ledger: days since the last idea ran, and every idea used so far. */
+export function clubState(ledger: LedgerRow[], planDate: string): { daysSinceLast: number | null; usedIds: string[] } {
+  const rows = ledger.filter((r) => r.kind === "club" && r.plan_date < planDate);
+  if (!rows.length) return { daysSinceLast: null, usedIds: [] };
+  const last = rows.map((r) => r.plan_date).sort().at(-1)!;
+  return { daysSinceLast: daysBetween(last, planDate), usedIds: [...new Set(rows.map((r) => r.key))] };
 }
 
 export function wordFitKey(scenes: WordFitScene[]): string {

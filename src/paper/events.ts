@@ -130,7 +130,7 @@ export function readPrice(text: string): Price {
   return { label: "Price not listed", min: null, max: null, free: false, known: false };
 }
 
-const DULL = /\b(walk|meeting|board|council|commission|webinar|office hours|storytime|class registration|orientation)\b/i;
+const DULL = /\b(meeting|board meeting|council|commission|webinar|office hours|storytime|class registration|orientation)\b/i;
 const FUN = /\b(festival|parade|night market|science|star party|telescope|tide ?pool|harbor|boat|race|5k|10k|fair|concert|choir|film|screening|lantern|kite|whale|maker|robot|esports|tournament|trivia|planetarium|museum night|art walk|bioluminescen)\b/i;
 
 export interface ListingPick {
@@ -198,6 +198,31 @@ export function pickListings(events: EventCandidate[], planDate: string, timeZon
     else rejected.push({ id: today.e.id, why: "conflicts with a commitment (listed, not scheduled)" });
   }
   return { listings, optionalToday, rejected };
+}
+
+/** A compact "later this week" list: the next few remarkable, affordable events two to six days out. */
+export function laterThisWeek(events: EventCandidate[], planDate: string, timeZone: string, exclude: Set<string>, interests: string[], max = 4): { id: string; when: string; title: string; price: string; town: string }[] {
+  const out: { id: string; when: string; title: string; price: string; town: string; start: number; score: number }[] = [];
+  const first = addDays(planDate, 2);
+  const last = addDays(planDate, 6);
+  for (const e of events) {
+    if (exclude.has(e.id) || e.status === "cancelled" || e.allDay || !e.venue) continue;
+    const text = `${e.title} ${e.description}`;
+    if (/sold[- ]?out|waitlist only/i.test(text)) continue;
+    const day = localDate(e.start, timeZone);
+    if (day < first || day > last) continue;
+    const p = readPrice(text);
+    if ((p.min !== null && p.min > 100) || !p.known) continue;
+    let score = (FUN.test(text) ? 2 : 0) - (DULL.test(text) ? 3 : 0) + (p.free ? 0.5 : 0);
+    for (const w of interests) if (w.length >= 4 && new RegExp(`\\b${w.replace(/[^a-z0-9 ]/gi, "")}`, "i").test(text)) score += 1;
+    if (score < 0) continue;
+    out.push({ id: e.id, when: `${weekdayName(day).slice(0, 3)} ${clock12(e.start, timeZone)}`, title: e.title, price: p.free ? "free" : p.label, town: e.town ?? "", start: e.start, score });
+  }
+  return out
+    .sort((a, b) => b.score - a.score || a.start - b.start)
+    .slice(0, max)
+    .sort((a, b) => a.start - b.start)
+    .map(({ id, when, title, price, town }) => ({ id, when, title, price, town }));
 }
 
 /** Fetch configured .ics feeds with a timeout each. Failures are skipped. */

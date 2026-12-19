@@ -151,7 +151,8 @@ const PROMPTS: [RegExp, string[]][] = [
   [/people|friend|family|time with|show up|call/i, ["Who have I been meaning to see?", "Someone I could text today", "Who showed up for me lately?"]],
   [/research|lab|network/i, ["One person or lab I'd like to know more about", "A question I'd ask a researcher", "Who did I meet recently?"]],
   [/graduat|degree|commencement/i, ["What still needs to happen before then?", "One thing to check off this week"]],
-  [/skin/i, ["What changed since yesterday?"]],
+  // The skin log below already asks "What changed since yesterday?", so the goal asks something else.
+  [/skin/i, ["One habit that seems to be helping", "What will I keep doing this week?"]],
   [/product|prototype|build|make|tech/i, ["What I want it to do, in one sentence", "One thing I learned last time"]],
   [/care about|things i love|fun|joy/i, ["Something I did just because I wanted to", "What would I do with a free hour?"]],
   [/confiden|brave|speak/i, ["One moment I want to handle well today"]],

@@ -230,7 +230,7 @@ export interface Issue {
   sunday: boolean;
   planner: PlannerPage;
   /** Page 2 and page 3 lead stories (the better one leads page 2 unless it's the illustrated science piece). */
-  news: { lead: Story; listings: Listing[]; brief?: { line: string } ; second?: Story };
+  news: { lead: Story; listings: Listing[]; brief?: { line: string }; second?: Story; later?: { id: string; when: string; title: string; price: string; town: string }[] };
   discover: { story: Story; hunt: WordHunt };
   scratch: ScratchPage;
   fold: FoldAnswer[];

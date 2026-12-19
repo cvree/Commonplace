@@ -233,14 +233,17 @@ function headline(s: Story, x: number, y: number, w: number, size: number): { sv
     const d = para(x, yy, w, s.dek, { face: "italic", size: 11.5, leading: 15, fill: SOFT });
     out.push(d.svg);
     yy += d.height;
+    return { svg: out.join(""), end: yy + 6 };
   }
-  return { svg: out.join(""), end: yy + 6 };
+  // No dek: end just below the last line's descenders instead of a full line further down.
+  return { svg: out.join(""), end: yy - z * 1.08 + z * 0.32 + 8 };
 }
 
 function figureSvg(f: FigureSpec, x: number, y: number, w: number, h: number): string {
   switch (f.kind) {
     case "number":
-      return [text(x + w / 2, y + h * 0.55, f.value, { face: "head", size: 40, anchor: "middle" }), para(x + 6, y + h * 0.55 + 20, w - 12, f.caption, { face: BODY, size: 9.5, leading: 12.5, anchor: "middle" }).svg].join("");
+      // Number near the top of its box; the caption sits right under it.
+      return [text(x + w / 2, y + 44, f.value, { face: "head", size: 40, anchor: "middle" }), para(x + 6, y + 62, w - 12, f.caption, { face: BODY, size: 9.5, leading: 12.5, anchor: "middle" }).svg].join("");
     case "bars": {
       const out = [text(x, y + 10, f.title, { face: "sansSemi", size: 8.5 })];
       const max = Math.max(...f.bars.map((b) => b.value));
@@ -296,7 +299,7 @@ function newspaper(issue: Issue): { svg: string; secondShown: boolean } {
   y = h.end + 6;
   const colW = (CW - 18) / 2;
   const hasFig = s.figure && s.figure.kind !== "drawing";
-  const figH = hasFig ? (s.figure!.kind === "bars" ? 120 : s.figure!.kind === "map" ? 150 : 96) : 0;
+  const figH = hasFig ? (s.figure!.kind === "bars" ? 120 : s.figure!.kind === "map" ? 150 : 74) : 0;
   // Reflow: drop middle paragraphs (never the first or the last) until the story fits the space above the listings.
   const listingSpace = issue.news.listings.length ? 210 : issue.news.second ? 200 : 60;
   const limit = BOTTOM - listingSpace - (s.aside ? 50 : 0) - 26;
@@ -313,6 +316,10 @@ function newspaper(issue: Issue): { svg: string; secondShown: boolean } {
       if (restH <= linesHeight(f.lines.slice(0, mid))) hi = mid;
       else lo = mid + 1;
     }
+    // No widow (column 2 opening on a paragraph's last line) and no orphan (column 1 ending on a paragraph's first).
+    const last = (i: number) => i + 1 >= f.lines.length || f.lines[i + 1]!.gap;
+    if (lo > 1 && lo < f.lines.length && last(lo) && !f.lines[lo]!.gap) lo -= 1;
+    if (lo > 1 && lo < f.lines.length && f.lines[lo - 1]!.gap) lo -= 1;
     cols = { a: f.lines.slice(0, lo), b: f.lines.slice(lo) };
     if (cols.b[0]) cols.b[0] = { ...cols.b[0], gap: false };
     const colH = Math.max(linesHeight(cols.a), linesHeight(cols.b) + (hasFig ? figH + 10 : 0));
@@ -385,6 +392,21 @@ function newspaper(issue: Issue): { svg: string; secondShown: boolean } {
       if (s2.sources[0]) o.push(text(M, Math.max(a2.end, b2.end) + 6, s2.sources[0].name, { face: "sansSemi", size: 8.5 }));
       break;
     }
+  }
+  // No second piece: a compact "later this week" list fills the space with more things to do.
+  if (!secondShown && issue.news.later?.length && y + 50 <= floor) {
+    o.push(line(M, y, W - M, y, INK, 0.8));
+    o.push(text(M, y + 20, "LATER THIS WEEK", { face: "kicker", size: 10.5, tracking: 0.4 }));
+    let ly = y + 40;
+    for (const e of issue.news.later) {
+      if (ly > floor - 4) break;
+      o.push(text(M, ly, e.when, { face: "sansSemi", size: 9 }));
+      const right = [e.town, e.price].filter(Boolean).join(" · ");
+      o.push(text(W - M, ly, right, { face: "sans", size: 9, fill: SOFT, anchor: "end" }));
+      o.push(text(M + 76, ly, clip(e.title, BODY, 10.5, CW - 86 - width(right, "sans", 9)), { face: BODY, size: 10.5 }));
+      ly += 17;
+    }
+    y = ly;
   }
   if (issue.news.brief) {
     const label = "CSUCI ESPORTS · CLUB IDEA";

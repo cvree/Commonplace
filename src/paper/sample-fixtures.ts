@@ -7,7 +7,7 @@ import { collectCommitments, type CalendarItem, type PostItem, type ReminderItem
 import { issueDates, type IssueDates } from "./dates.js";
 import { parseIcs } from "./events.js";
 import { parseGoalSheet } from "./goals.js";
-import type { PaperInputs, SavedSignal } from "./plan.js";
+import { clubState, type PaperInputs, type SavedSignal } from "./plan.js";
 import type { QuoteSource } from "./quotes.js";
 import type { LedgerRow } from "./store.js";
 import { termsFromPost, type Term } from "./vocab.js";
@@ -52,6 +52,16 @@ export const VOCAB_POSTS: { id: string; channelId: string; content: string; crea
   { id: "910000000000000105", channelId: "920000000000000011", content: "Interoception: sensing your body's internal state\nexample: noticing your heartbeat before a presentation", createdAt: Date.parse("2025-02-01T18:00:00Z") },
   { id: "910000000000000106", channelId: "920000000000000010", content: "Laconic: using very few words\nserendipity: a happy accident", createdAt: Date.parse("2026-09-20T18:00:00Z") },
   { id: "910000000000000107", channelId: "920000000000000010", content: "Pygmalion effect: higher expectations lead to better performance", createdAt: Date.parse("2026-08-02T18:00:00Z") },
+  { id: "910000000000000108", channelId: "920000000000000010", content: "candor: honest, direct speech\nequanimity: calm under pressure\npragmatic: focused on what works", createdAt: Date.parse("2026-07-14T18:00:00Z") },
+  { id: "910000000000000109", channelId: "920000000000000010", content: "ephemeral: lasting a very short time\nmeticulous: careful about every detail\nambivalent: having mixed feelings", createdAt: Date.parse("2026-06-03T18:00:00Z") },
+  { id: "910000000000000110", channelId: "920000000000000010", content: "ubiquitous: found everywhere\nmitigate: make less severe\nobfuscate: make deliberately unclear", createdAt: Date.parse("2026-05-21T18:00:00Z") },
+  { id: "910000000000000111", channelId: "920000000000000011", content: "rapport: an easy, friendly connection\nhubris: dangerous overconfidence\ntenacious: refusing to give up", createdAt: Date.parse("2025-11-09T18:00:00Z") },
+  { id: "910000000000000112", channelId: "920000000000000010", content: "reticent: reluctant to share thoughts\ngregarious: fond of company\nnuance: a subtle difference", createdAt: Date.parse("2026-04-30T18:00:00Z") },
+  { id: "910000000000000113", channelId: "920000000000000010", content: "lucid: clear and easy to understand\ncomplacent: too satisfied to keep improving\nmomentum: force that keeps something moving", createdAt: Date.parse("2026-03-12T18:00:00Z") },
+  { id: "910000000000000114", channelId: "920000000000000011", content: "Bystander effect: people help less when others are around\nproprioception: sensing where your body is in space", createdAt: Date.parse("2025-08-19T18:00:00Z") },
+  { id: "910000000000000115", channelId: "920000000000000010", content: "catalyst: something that speeds up a change\nprocrastinate: put off doing something", createdAt: Date.parse("2026-02-08T18:00:00Z") },
+  { id: "910000000000000116", channelId: "920000000000000010", content: "petrichor: the smell of rain on dry ground\nliminal: in between two states\nsonder: realizing strangers have full lives too", createdAt: Date.parse("2026-01-17T18:00:00Z") },
+  { id: "910000000000000117", channelId: "920000000000000010", content: "quixotic: idealistic but impractical\nstoic: enduring hardship without complaint\nverbose: using more words than needed", createdAt: Date.parse("2025-12-01T18:00:00Z") },
 ];
 
 export const QUOTE_POSTS: QuoteSource[] = [
@@ -70,22 +80,47 @@ export const SIGNALS: SavedSignal[] = [
 ];
 
 /** A fixture event feed (iCalendar), relative to a plan date so every simulated day has something to judge. */
+/** A rotating bank of fictional local events (example.org links, "Fixture" venues), two per calendar day. */
+const EVENT_BANK: { slug: string; title: string; start: string; end: string; venue: string; desc: string }[] = [
+  { slug: "tidepool", title: "Low-tide tide pool walk", start: "153000", end: "170000", venue: "Fixture Point Tidepools, Ventura", desc: "A naturalist-led look at anemones and sea stars at a minus tide. Free. Bring shoes that can get wet." },
+  { slug: "starparty", title: "Community star party", start: "190000", end: "213000", venue: "Fixture Observatory Lawn, Camarillo", desc: "Volunteer astronomers set up telescopes on the Moon and Jupiter. Free; parking $5." },
+  { slug: "choir", title: "Winter choir concert", start: "160000", end: "173000", venue: "Fixture Chapel, Thousand Oaks", desc: "A student choir sings songs from six countries. Tickets $15 in advance, $20 at the door." },
+  { slug: "retro", title: "Retro game tournament night", start: "180000", end: "220000", venue: "Fixture Arcade Hall, Thousand Oaks", desc: "Bracket play on classic consoles, teams of two welcome. $10 entry; spectators free." },
+  { slug: "boulder", title: "Beginner bouldering clinic", start: "100000", end: "120000", venue: "Fixture Climbing Gym, Newbury Park", desc: "Footwork, falling safely and reading a route. $25 including shoe rental." },
+  { slug: "pottery", title: "Pottery wheel drop-in", start: "130000", end: "150000", venue: "Fixture Clay Studio, Ojai", desc: "Throw your first bowl with an instructor. $35, clay and firing included." },
+  { slug: "shorts", title: "Indie film shorts night", start: "193000", end: "213000", venue: "Fixture Theater, Ventura", desc: "Eight short films by local students, with a Q&A after. Tickets $8." },
+  { slug: "quakes", title: "Science café: how earthquakes are measured", start: "183000", end: "200000", venue: "Fixture Café, Camarillo", desc: "A seismologist explains magnitude, shaking maps and early warnings. Free; seating first come." },
+  { slug: "cleanup", title: "Sunset beach cleanup", start: "153000", end: "170000", venue: "Fixture Beach, Oxnard", desc: "Gloves and bags provided; stay for the sunset. Free." },
+  { slug: "boardgames", title: "Board game café open table", start: "180000", end: "220000", venue: "Fixture Game Café, Thousand Oaks", desc: "Hundreds of games and staff who teach them. $5 cover." },
+  { slug: "jazz", title: "Jazz trio at the library", start: "140000", end: "153000", venue: "Fixture Library, Newbury Park", desc: "Standards and a few surprises in the reading room. Free." },
+  { slug: "birding", title: "Birding walk at the wetlands", start: "080000", end: "100000", venue: "Fixture Wetlands, Oxnard", desc: "Look for herons, terns and the occasional osprey. Free; binoculars to borrow." },
+  { slug: "robots", title: "Robotics club showcase", start: "170000", end: "190000", venue: "Fixture Makerspace, Camarillo", desc: "Student-built robots race, sort and draw. Free; try the controls." },
+  { slug: "openmic", title: "Comedy open mic", start: "200000", end: "220000", venue: "Fixture Brewhouse, Ventura", desc: "Ten local comics, five minutes each. $10 cover." },
+];
+
+/** Fixture .ics: for each day from planDate to a week later, two bank events, plus edge cases the picker must reject. */
 export function fixtureIcs(planDate: string): string {
-  const day = (k: number) => addDays(planDate, k).replace(/-/g, "");
   const ev = (uid: string, d: string, start: string, end: string, summary: string, loc: string, desc: string, extra = "") =>
     `BEGIN:VEVENT\nUID:${uid}\nDTSTART;TZID=America/Los_Angeles:${d}T${start}\nDTEND;TZID=America/Los_Angeles:${d}T${end}\nSUMMARY:${summary}\nLOCATION:${loc}\nDESCRIPTION:${desc}\nURL:https://example.org/fixture/${uid}\n${extra}END:VEVENT`;
-  const w = weekdayOf(planDate);
-  return [
-    "BEGIN:VCALENDAR",
-    ev(`tidepool-${day(0)}`, day(0), "153000", "170000", "Low-tide tide pool walk (fixture)", "Fixture Point Tidepools, Ventura", "A naturalist-led look at anemones and sea stars at a minus tide. Free. Bring shoes that can get wet."),
-    ev(`starparty-${day(1)}`, day(1), "190000", "213000", "Community star party (fixture)", "Fixture Observatory Lawn, Camarillo", "Volunteer astronomers set up telescopes on the Moon and Jupiter. Free; parking $5."),
-    ev(`choir-${day(1)}`, day(1), "160000", "173000", "Winter choir concert (fixture)", "Fixture Chapel, Thousand Oaks", "A student choir sings songs from six countries. Tickets $15 in advance, $20 at the door."),
-    ev(`council-${day(0)}`, day(0), "180000", "200000", "Planning commission meeting (fixture)", "Fixture City Hall, Oxnard", "Regular meeting. Agenda online."),
-    ev(`gala-${day(1)}`, day(1), "180000", "220000", "Harbor gala dinner (fixture)", "Fixture Yacht Club, Ventura", "Four-course dinner. $185 per person."),
-    ev(`market-${day(w === 6 ? 1 : 0)}`, day(w === 6 ? 1 : 0), "170000", "210000", "Night market with ramen stalls (fixture)", "Fixture Plaza, Oxnard", "Food stalls, live music and a lantern walk. Free entry; food sold separately.", w === 2 ? "STATUS:CANCELLED\n" : ""),
-    ev(`5k-${day(1)}`, day(1), "074500", "100000", "Harbor 5K (fixture)", "Fixture Park, Port Hueneme", "Spectators free. Race entry $45; online registration closed. Sold out."),
-    "END:VCALENDAR",
-  ].join("\n");
+  const out = ["BEGIN:VCALENDAR"];
+  for (let k = 0; k <= 7; k++) {
+    const date = addDays(planDate, k);
+    const d = date.replace(/-/g, "");
+    const n = Math.round(Date.parse(`${date}T12:00:00Z`) / 86_400_000);
+    for (const j of [0, 1]) {
+      const e = EVENT_BANK[(n * 2 + j * 7) % EVENT_BANK.length]!;
+      out.push(ev(`${e.slug}-${d}`, d, e.start, e.end, e.title, e.venue, e.desc));
+    }
+    // Edge cases: too expensive, sold out, dull, and a Tuesday cancellation.
+    if (k === 1) {
+      out.push(ev(`gala-${d}`, d, "180000", "220000", "Harbor gala dinner", "Fixture Yacht Club, Ventura", "Four-course dinner. $185 per person."));
+      out.push(ev(`5k-${d}`, d, "074500", "100000", "Harbor 5K", "Fixture Park, Port Hueneme", "Spectators free. Race entry $45; online registration closed. Sold out."));
+    }
+    if (k === 0) out.push(ev(`council-${d}`, d, "180000", "200000", "Planning commission meeting", "Fixture City Hall, Oxnard", "Regular meeting. Agenda online."));
+    if (weekdayOf(date) === 2) out.push(ev(`market-${d}`, d, "170000", "210000", "Lantern night market", "Fixture Plaza, Oxnard", "Food stalls and a lantern walk. Free entry.", "STATUS:CANCELLED\n"));
+  }
+  out.push("END:VCALENDAR");
+  return out.join("\n");
 }
 
 export function fixtureForecast(planDate: string, fetchedAt: number): CachedForecast {
@@ -119,24 +154,28 @@ export function fixtureCalendar(planDate: string): CalendarItem[] {
   ];
 }
 
-export function fixturePosts(planDate: string): PostItem[] {
+/** Fixture posts in #today-style channels, on fixed dates so a simulated fortnight sees them come and go. */
+export function fixturePosts(_planDate: string): PostItem[] {
   const at = (d: string, h: number) => dayBounds(d, TZ).from + h * 3_600_000;
-  const prev = addDays(planDate, -1);
   return [
-    { id: "950000000000000401", channelId: "920000000000000040", authorId: READER, content: "climbing with Theo tomorrow 2pm", createdAt: at(addDays(prev, -1), 20) },
-    { id: "950000000000000402", channelId: "920000000000000040", authorId: READER, content: "climbing with Theo moved to 4pm tomorrow", createdAt: at(prev, 9) },
-    { id: "950000000000000403", channelId: "920000000000000041", authorId: READER, content: "is the potluck at 6 on Tuesday?", createdAt: at(prev, 10) },
-    { id: "950000000000000404", channelId: "920000000000000040", authorId: READER, content: "Thursday 7pm board game night at Ines's", createdAt: at(prev, 11) },
-    { id: "950000000000000405", channelId: "920000000000000040", authorId: READER, content: "board game night cancelled", createdAt: at(prev, 15) },
+    { id: "950000000000000401", channelId: "920000000000000040", authorId: READER, content: "climbing with Theo tomorrow 2pm", createdAt: at("2026-12-25", 20) },
+    { id: "950000000000000402", channelId: "920000000000000040", authorId: READER, content: "climbing with Theo moved to 4pm tomorrow", createdAt: at("2026-12-26", 9) },
+    { id: "950000000000000403", channelId: "920000000000000041", authorId: READER, content: "is the potluck at 6 on Tuesday?", createdAt: at("2026-12-26", 10) },
+    { id: "950000000000000404", channelId: "920000000000000040", authorId: READER, content: "Thursday 7pm board game night at Ines's", createdAt: at("2026-12-26", 11) },
+    { id: "950000000000000405", channelId: "920000000000000040", authorId: READER, content: "board game night cancelled", createdAt: at("2026-12-26", 15) },
+    { id: "950000000000000406", channelId: "920000000000000040", authorId: READER, content: "study group monday 3pm in the library", createdAt: at("2027-01-01", 18) },
+    { id: "950000000000000407", channelId: "920000000000000040", authorId: READER, content: "haircut friday 11am", createdAt: at("2027-01-05", 12) },
   ];
 }
 
-export function fixtureReminders(planDate: string): ReminderItem[] {
+export function fixtureReminders(_planDate: string): ReminderItem[] {
   const b = (d: string, h: number) => dayBounds(d, TZ).from + h * 3_600_000;
   return [
-    { id: 1, text: "Return the library book", due_at: b(planDate, 9), status: "pending" },
-    { id: 2, text: "Pay phone bill", due_at: b(addDays(planDate, 2), 12), status: "pending" },
-    { id: 3, text: "Old done reminder", due_at: b(planDate, 8), status: "done" },
+    { id: 1, text: "Return the library book", due_at: b("2026-12-27", 9), status: "pending" },
+    { id: 2, text: "Pay phone bill", due_at: b("2026-12-29", 12), status: "pending" },
+    { id: 3, text: "Old done reminder", due_at: b("2026-12-27", 8), status: "done" },
+    { id: 4, text: "Renew parking permit", due_at: b("2027-01-04", 10), status: "pending" },
+    { id: 5, text: "Pick up prescription", due_at: b("2027-01-07", 17), status: "pending" },
   ];
 }
 
@@ -195,7 +234,7 @@ export function fixtureInputs(o: FixtureOptions): { inputs: PaperInputs; dates: 
     news: null,
     signals: SIGNALS,
     events: parseIcs(fixtureIcs(o.planDate), "fixture-feed.example.org", TZ),
-    club: { daysSinceLast: o.clubDaysSinceLast === undefined ? null : o.clubDaysSinceLast, usedIds: o.clubUsed ?? [], enabled: true },
+    club: { ...clubState(o.ledger, o.planDate), ...(o.clubDaysSinceLast !== undefined ? { daysSinceLast: o.clubDaysSinceLast } : {}), ...(o.clubUsed ? { usedIds: o.clubUsed } : {}), enabled: true },
     ledger: o.ledger,
     feedback: [],
     sampleNote: "Sample issue built from fictional fixture data · not a real day",

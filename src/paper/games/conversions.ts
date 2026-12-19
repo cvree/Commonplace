@@ -33,7 +33,7 @@ const frac = (x: number) => {
   return `${whole || ""}${sym}` || "0";
 };
 
-const RULES: Rule[] = [
+export const RULES: Rule[] = [
   { id: "mi-km", kind: "length", fromUnit: "miles", toUnit: "km", f: (x) => x * MI_KM, values: [1, 3, 5, 6.2, 13.1, 26.2], decimals: 1 },
   { id: "km-mi", kind: "length", fromUnit: "km", toUnit: "miles", f: (x) => x / MI_KM, values: [5, 10, 21.1, 42.2, 8], decimals: 1 },
   { id: "in-cm", kind: "length", fromUnit: "inches", toUnit: "cm", f: (x) => x * IN_CM, values: [6, 12, 15.6, 27, 65], decimals: 1 },

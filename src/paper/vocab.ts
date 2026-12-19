@@ -211,6 +211,17 @@ export function sceneFor(t: Term, others: Term[], rnd: () => number, avoidScene:
   return { scene, choices: choices.map((c) => c[0]!.toUpperCase() + c.slice(1)), answer, why: t.definition ? shortWhy(t.definition) : "", term: t.term, sceneId };
 }
 
+/** A plain "which word means…" scene, for a review word whose written scenes were all printed recently. */
+export function definitionScene(t: Term, others: Term[], rnd: () => number): (WordFitScene & { sceneId: string }) | null {
+  if (!t.definition) return null;
+  const distractors = others.filter((o) => o.key !== t.key && o.term.includes(" ") === t.term.includes(" ")).sort(() => rnd() - 0.5).slice(0, 2).map((o) => o.term);
+  if (distractors.length < 2) return null;
+  const answer = Math.floor(rnd() * 3);
+  const choices = [...distractors];
+  choices.splice(answer, 0, t.term);
+  return { scene: `Which word means “${t.definition.replace(/\.$/, "").toLowerCase()}”?`, choices: choices.map((c) => c[0]!.toUpperCase() + c.slice(1)), answer, why: "", term: t.term, sceneId: `${t.key}#def` };
+}
+
 function shortWhy(def: string): string {
   const s = def.replace(/\.$/, "");
   return s.length > 60 ? `${s.slice(0, 57).replace(/\s+\S*$/, "")}…` : s;

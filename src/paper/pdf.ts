@@ -2,7 +2,7 @@
 // 8-bit gray, deflated, and wrapped in a tiny PDF that opens and prints from Discord on any phone. 200 dpi keeps
 // 7.5 pt answer text crisp; gray (one byte per pixel) keeps the file well under Discord's upload limit.
 import { renderAsync } from "@resvg/resvg-js";
-import { deflate } from "node:zlib";
+import { deflate, deflateSync } from "node:zlib";
 import { promisify } from "node:util";
 import { resvgFonts } from "../fonts.js";
 import { H, W } from "./layout/svg.js";
@@ -62,4 +62,34 @@ export async function paperPdf(svgs: string[], title: string, dpi = 200): Promis
     await new Promise((resolve) => setImmediate(resolve)); // let Discord events through between pages
   }
   return { pdf: grayPdf(images, title), pages: svgs.length };
+}
+
+/** An 8-bit grayscale PNG, for previews and visual checks. */
+export function grayPng(width: number, height: number, gray: Buffer): Buffer {
+  const table = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (b: Buffer) => {
+    let c = 0xffffffff;
+    for (const x of b) c = table[(c ^ x) & 255]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (t: string, body: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(body.length);
+    const tb = Buffer.concat([Buffer.from(t), body]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(tb));
+    return Buffer.concat([len, tb, c]);
+  };
+  const ih = Buffer.alloc(13);
+  ih.writeUInt32BE(width, 0);
+  ih.writeUInt32BE(height, 4);
+  ih[8] = 8;
+  ih[9] = 0;
+  const raw = Buffer.alloc((width + 1) * height);
+  for (let y = 0; y < height; y++) gray.copy(raw, y * (width + 1) + 1, y * width, (y + 1) * width);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ih), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
