@@ -71,6 +71,11 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
       keys: ["screen", "screentime", "phone", "iphone", "android", "wellbeing", "screenshot", "instagram", "tiktok", "apps"],
     },
     {
+      q: "Can Dodo count my calories and protein?",
+      a: "Yes. Post what you ate in any channel Dodo reads, starting with the date, like `12.19 food 10am 2 slices bacon, 1 delmonico 0.75lb steak, 950cal 80g protein`. Numbers are optional: a photo of the package works, and Dodo estimates the rest. Then `/macro 12.19` shows that day's calories, protein, sugar, carbs, fat, fiber, sodium, protein per lb of bodyweight, your eating window and how it compares with your usual. A date with no year means the most recent one (this year's, once it has happened). Only you see it unless you pick `share`.",
+      keys: ["macro", "macros", "food", "calories", "calorie", "protein", "sugar", "diet", "nutrition", "eat", "ate", "meal"],
+    },
+    {
       q: "Can I see my whole day in one place?",
       a: "`/timeline` shows your day in time order: habits you ticked, things you saved, reminders, calendar, games and screen time. `/timeline day: yesterday` works too. Only you see it.",
       keys: ["timeline", "day", "today", "yesterday", "what did i do", "summary", "diary"],
