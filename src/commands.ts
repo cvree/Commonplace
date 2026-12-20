@@ -225,6 +225,11 @@ export const commandData = [
     )
     .addSubcommand((s) => s.setName("forget").setDescription("Delete all your saved game time")),
   new SlashCommandBuilder()
+    .setName("macro")
+    .setDescription("A day's food from your posts: calories, protein, sugar and more (only you see it)")
+    .addStringOption((o) => o.setName("day").setDescription("Like 12.19, 12/19/2026, today or yesterday (no year = the most recent one)"))
+    .addBooleanOption((o) => o.setName("share").setDescription("Post it in the channel instead of just to you")),
+  new SlashCommandBuilder()
     .setName("screentime")
     .setDescription("Track your phone screen time from a daily screenshot (only you see it)")
     .addSubcommand((s) => s.setName("on").setDescription("Start: I'll walk you through it and remind you each evening"))

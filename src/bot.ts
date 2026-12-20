@@ -69,6 +69,9 @@ import { GUIDE_CHANNEL, WINDOW_DAYS, channelIntro, channelRank, filterOptimize, 
 import { discordTime, localClock, nextRepeat, type Repeat } from "./time.js";
 import { describeImages, imageAttachments, imageParts } from "./media.js";
 import { barChartPng, chartPng, toSeries } from "./charts.js";
+import { MacroLog, addDays as macroAddDays, dayTotals as dayTotalsOf, dayTitle, foodPostsFor, macroText, postsSig, readFood, resolveMacroDay, usualOf, type MacroDay } from "./macros.js";
+import { CheckinStore } from "./checkins.js";
+import type { Part as AiPart } from "./brain/brain.js";
 import { ScreenLog, SCREEN_WORDS, dayFor, dayLabel, readScreenshot, readingLine, screenGuide, screenSummary, type Device } from "./screentime.js";
 import { buildTimeline, dayBounds, dayTotals, timelineText, weekLines, type DayData, type DayTotals } from "./timeline.js";
 import { printPdf, type PrintExtras, type PrintInput } from "./print.js";
@@ -164,6 +167,7 @@ export class Dodo implements ConnectorBackend {
   ) {
     this.games = new GameLog(store.db);
     this.screen = new ScreenLog(store.db);
+    this.macros = new MacroLog(store.db);
     this.client = this.makeClient(true);
     this.routines = new Routines(() => this.client, store, {
       timezone: config.timezone,
@@ -204,6 +208,8 @@ export class Dodo implements ConnectorBackend {
   private games: GameLog;
   /** Screen time read from screenshots. */
   private screen: ScreenLog;
+  private macros: MacroLog;
+  private macroWarming = new Set<string>();
   /** False when Presence Intent is off in the Developer Portal, so game time can't be seen. */
   presenceOn = true;
 
@@ -1102,6 +1108,8 @@ export class Dodo implements ConnectorBackend {
         return this.runGamesCommand(i);
       case "screentime":
         return this.runScreenCommand(i);
+      case "macro":
+        return this.runMacroCommand(i);
       case "recap":
         return this.runRecapCommand(i);
       case "timeline": {
@@ -3448,6 +3456,87 @@ export class Dodo implements ConnectorBackend {
         })
         .catch(() => null);
       if (sent) this.store.setState(`stprompt:${sent.id}`, day);
+    }
+  }
+
+  // ───────── /macro: a day's food, read from your own posts ─────────
+
+  private async runMacroCommand(i: ChatInputCommandInteraction): Promise<void> {
+    const guild = i.guild!;
+    const asked = i.options.getString("day");
+    const day = resolveMacroDay(asked, this.today());
+    if (!day) {
+      return void i.reply({ content: "Give me a day like `12.19`, `12/19/2026`, `today` or `yesterday`. A date without a year means the most recent one: this year's, unless it hasn't happened yet.", ephemeral: true });
+    }
+    const share = i.options.getBoolean("share") ?? false;
+    await i.deferReply({ ephemeral: !share });
+    let read: MacroDay | null;
+    try {
+      read = await this.macroDay(guild, i.user.id, day, false);
+    } catch (e) {
+      console.error("macro:", e);
+      return void i.editReply(`I couldn't read your food for ${dayTitle(day)} just now (the AI may be out of quota for today). Try again in a bit.`);
+    }
+    if (!read) {
+      return void i.editReply(
+        `🍽️ No food posts found for **${dayTitle(day)}**.\nPost them in any channel I read, starting with the date, like:\n> 12.19 food 10am 2 slices bacon, 1 delmonico 0.75lb steak, 950cal 80g protein\nNumbers are optional: photos of the package work too, and I'll estimate the rest.`,
+      );
+    }
+    const usual = usualOf(day, dayTotalsOf(read), this.macros.totals(guild.id, i.user.id, macroAddDays(day, -28), macroAddDays(day, -1)));
+    await i.editReply(macroText(read, usual, this.latestWeight(guild.id, i.user.id, day)));
+    // Fill in the days before, quietly, so "vs your usual" has something to compare with next time.
+    void this.warmMacros(guild, i.user.id, day);
+  }
+
+  private latestWeight(guildId: string, userId: string, day: string): { lb: number; day: string } | null {
+    const logs = new CheckinStore(this.store.db).logs(guildId, userId, "weight", macroAddDays(day, -14)).filter((l) => l.day <= day && l.value);
+    const last = logs.sort((a, b) => (a.day < b.day ? -1 : 1)).pop();
+    return last && last.value ? { lb: last.value, day: last.day } : null;
+  }
+
+  /** One day's food: kept if your posts haven't changed, otherwise read again. Null if you posted no food that day. */
+  private async macroDay(guild: Guild, userId: string, day: string, background: boolean): Promise<MacroDay | null> {
+    const start = Date.parse(`${day}T00:00:00Z`);
+    const msgs = this.macros.messages(guild.id, userId, start - 2 * 86_400_000, start + 6 * 86_400_000);
+    const posts = foodPostsFor(msgs, day, this.config.timezone, (m) => imageAttachments(m.attachments).length);
+    if (posts.length === 0) return null;
+    const sig = postsSig(posts);
+    const kept = this.macros.get(guild.id, userId, day, sig);
+    if (kept) return kept;
+    const photos = new Map<string, AiPart[]>();
+    for (const p of posts.filter((x) => x.photos > 0)) {
+      // Discord photo links expire, so ask for the message again to get fresh ones; fall back to the saved links.
+      let atts = imageAttachments(msgs.find((m) => m.id === p.id)?.attachments ?? "[]");
+      try {
+        const ch = guild.channels.cache.get(p.channelId);
+        if (ch && ch.isTextBased()) {
+          const fresh = await ch.messages.fetch(p.id);
+          atts = imageAttachments(JSON.stringify([...fresh.attachments.values()].map((a) => ({ name: a.name, url: a.url, type: a.contentType }))));
+        }
+      } catch {
+        // deleted or no access: use what was saved
+      }
+      photos.set(p.id, await imageParts(atts));
+    }
+    const read = await readFood(this.brain, posts, photos, day, background);
+    this.macros.save(guild.id, userId, read, sig);
+    return read;
+  }
+
+  private async warmMacros(guild: Guild, userId: string, day: string): Promise<void> {
+    const key = `${guild.id}:${userId}`;
+    if (this.macroWarming.has(key)) return;
+    this.macroWarming.add(key);
+    try {
+      let read = 0;
+      for (let k = 1; k <= 21 && read < 6; k++) {
+        if (this.brain.remaining("fast") <= this.config.dailyReserve) break;
+        const d = macroAddDays(day, -k);
+        if (this.macros.has(guild.id, userId, d)) continue;
+        if (await this.macroDay(guild, userId, d, true).catch(() => null)) read++;
+      }
+    } finally {
+      this.macroWarming.delete(key);
     }
   }
 

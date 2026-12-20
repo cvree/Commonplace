@@ -13,6 +13,7 @@ Post anything (a thought, an Instagram reel, a YouTube link, a quote, a gift ide
 - **sees your photos and numbers**: skin selfies, screenshots, "slept 7h" become searchable and chartable
 - **tracks your game time**: opt in with `/games on` and Dodo logs when you play what, with a weekly summary only you see
 - **tracks your screen time**: send a screenshot of Screen Time (iPhone) or Digital Wellbeing (Android) and Dodo logs your total and top apps; `/screentime on` shows you exactly where to tap
+- **adds up your food**: post meals the way you already do ("12.19 food 10am 2 slices bacon, 0.75lb steak", photos of packages welcome) and `/macro 12.19` gives that day's calories, protein, sugar, carbs, fat, fiber and sodium, estimates what you didn't write, and compares it with your usual
 - **shows your day in one view**: `/timeline` lines up habits, saves, reminders, calendar, games and screen time, and every Sunday a weekly recap lands in #weekly-recap: your weight line and other trends, habits, screen time, games, what went well and what slipped (no streaks)
 - **prints your day**: `/printout` makes a one-sheet, double-sided PDF with your day, the week's big news, a sudoku, a word search made from your day, and more
 - **makes you a morning paper**: Dodo Daily (`/printout edition: Dodo Daily`) is a four-page paper built from your goals, saved words, plans and interests: a planner, a news page, a story with a word hunt, and a page of games with the answers under the fold. See [docs/dodo-daily.md](docs/dodo-daily.md)
