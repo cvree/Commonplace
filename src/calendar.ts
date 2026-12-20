@@ -16,6 +16,10 @@ export interface CalendarEvent {
   start: number;
   end: number;
   allDay: boolean;
+  /** Google's event id, when known. */
+  id?: string;
+  /** For all-day events: the calendar date as written (YYYY-MM-DD), so it never shifts across time zones. */
+  day?: string;
 }
 
 const SCOPE = "https://www.googleapis.com/auth/calendar.events";
@@ -88,6 +92,8 @@ export class GoogleCalendar {
       start: Date.parse(e.start?.dateTime ?? e.start?.date),
       end: Date.parse(e.end?.dateTime ?? e.end?.date),
       allDay: !e.start?.dateTime,
+      id: typeof e.id === "string" ? e.id : undefined,
+      day: e.start?.dateTime ? undefined : (e.start?.date as string | undefined),
     }));
   }
 

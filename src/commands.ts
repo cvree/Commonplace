@@ -332,5 +332,25 @@ export const commandData = [
         .setName("every_day")
         .setDescription("Get it by DM every day, ready to print")
         .addChoices({ name: "every evening", value: "evening" }, { name: "every morning (yesterday's day + today's puzzles)", value: "morning" }, { name: "stop", value: "off" }),
+    )
+    .addStringOption((o) =>
+      o
+        .setName("edition")
+        .setDescription("Which printout you get (your choice only; others keep theirs)")
+        .addChoices({ name: "Dodo Daily: four pages (planner, news, story + word hunt, games)", value: "daily" }, { name: "Classic: one sheet", value: "classic" }),
     ),
+  new SlashCommandBuilder()
+    .setName("paper")
+    .setDescription("Your Dodo Daily: what it reads, why things appeared, a preview")
+    .addSubcommand((s) => s.setName("preview").setDescription("Make a preview now (doesn't count as delivered)"))
+    .addSubcommand((s) => s.setName("sources").setDescription("Which channels your paper can read, and what's missing"))
+    .addSubcommand((s) => s.setName("why").setDescription("Why each personal item was in your latest paper"))
+    .addSubcommand((s) =>
+      s
+        .setName("edition")
+        .setDescription("Switch your printout between Dodo Daily and the classic sheet")
+        .addStringOption((o) => o.setName("style").setDescription("Which one").setRequired(true).addChoices({ name: "Dodo Daily (four pages)", value: "daily" }, { name: "Classic (one sheet)", value: "classic" })),
+    )
+    .addSubcommand((s) => s.setName("exclude").setDescription("Keep a channel out of your paper").addChannelOption((o) => o.setName("channel").setDescription("The channel").setRequired(true)))
+    .addSubcommand((s) => s.setName("include").setDescription("Let your paper read a channel again").addChannelOption((o) => o.setName("channel").setDescription("The channel").setRequired(true))),
 ].map((c) => c.toJSON());

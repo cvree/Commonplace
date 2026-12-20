@@ -4,6 +4,8 @@
 
 export interface NewsItem {
   text: string;
+  /** The Wikipedia articles the item links to, with their summaries (used by the Dodo Daily as source material). */
+  links?: { title: string; extract: string; url: string }[];
 }
 
 export interface WorldFeed {
@@ -35,15 +37,21 @@ export function stripHtml(html: string): string {
 /** Pull what we need out of the feed's JSON; anything odd is skipped rather than trusted. */
 export function parseFeed(json: unknown): WorldFeed {
   const j = (json ?? {}) as {
-    news?: { story?: string }[];
+    news?: { story?: string; links?: { normalizedtitle?: string; titles?: { normalized?: string }; extract?: string; content_urls?: { desktop?: { page?: string } } }[] }[];
     onthisday?: { year?: number; text?: string }[];
     mostread?: { articles?: { normalizedtitle?: string; titles?: { normalized?: string }; views?: number }[] };
   };
   const news = (Array.isArray(j.news) ? j.news : [])
-    .map((n) => stripHtml(String(n?.story ?? "")))
-    .filter((t) => t.length > 10)
+    .map((n) => ({
+      text: stripHtml(String(n?.story ?? "")),
+      links: (Array.isArray(n?.links) ? n.links : [])
+        .map((l) => ({ title: String(l?.normalizedtitle ?? l?.titles?.normalized ?? ""), extract: String(l?.extract ?? "").slice(0, 1500), url: String(l?.content_urls?.desktop?.page ?? "") }))
+        .filter((l) => l.title && l.url.startsWith("https://"))
+        .slice(0, 4),
+    }))
+    .filter((n) => n.text.length > 10)
     .slice(0, 8)
-    .map((text) => ({ text: text.slice(0, 300) }));
+    .map((n) => ({ text: n.text.slice(0, 300), ...(n.links.length ? { links: n.links } : {}) }));
   const onThisDay = (Array.isArray(j.onthisday) ? j.onthisday : [])
     .filter((o) => Number.isFinite(o?.year) && typeof o?.text === "string")
     .slice(0, 6)
