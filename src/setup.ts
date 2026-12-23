@@ -243,7 +243,7 @@ function spec(key: string, g: string, f: FeatureInfo): CardSpec | null {
           color: 0x00b0b9,
           title: "⌚ Fitbit sync",
           what: `Connected. Every hour I read your steps, sleep and weight.${f.fitbitLast ? `\nLast sync: **${f.fitbitLast}**` : ""}`,
-          steps: ["Weigh in or wake up, and it's logged for you. If it's already synced, I won't ask that check-in.", "Steps show up on your printout and Sunday recap.", "Tap **Sync now** if you just synced your watch."],
+          steps: ["Weigh in or wake up, and it's logged for you. If it's already synced, I won't ask that check-in.", "Steps show up on your printout and Sunday recap.", "Tap **Sync now** if you just synced your watch.", ...(f.fitbitUrl ? [`To reconnect, **[open the Google sign-in](${f.fitbitUrl})** again, then tap **Reconnect** and paste the address.`] : [])],
           buttons: [btn(`su:fb:sync:${g}`, "Sync now", "🔄", ButtonStyle.Primary), btn(`su:fb:paste:${g}`, "Reconnect", "🔗")],
         };
       return {

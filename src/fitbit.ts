@@ -69,6 +69,10 @@ export function codeFrom(pasted: string): { code: string; state: string | null }
   return /^[\w\-/.]{10,}$/.test(t) ? { code: t, state: null } : null;
 }
 
+/** Marks an error where Google has dropped the sign-in (revoked, expired, password changed): only Reconnect fixes it. */
+export const SIGNED_OUT = "fitbit-signed-out";
+export const isSignedOut = (e: unknown): boolean => (e as { cause?: unknown })?.cause === SIGNED_OUT;
+
 type Fetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }>;
 
 async function tokenCall(cfg: FitbitConfig, params: Record<string, string>, f: Fetch): Promise<{ access_token: string; refresh_token?: string; expires_in: number }> {
@@ -77,7 +81,10 @@ async function tokenCall(cfg: FitbitConfig, params: Record<string, string>, f: F
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, ...params }).toString(),
   });
-  if (!res.ok) throw new Error(`Google sign-in said ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) {
+    const body = (await res.text()).slice(0, 200);
+    throw new Error(`Google sign-in said ${res.status}: ${body}`, { cause: /invalid_grant/.test(body) ? SIGNED_OUT : undefined });
+  }
   return (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number };
 }
 
@@ -198,10 +205,23 @@ const civil = (day: string) => {
 
 /** The network side. Each call is one small request; the sync runs hourly. */
 export class FitbitClient {
+  /** The last failed read, so a sync that gets nothing can say why. */
+  lastError: string | null = null;
+
   constructor(
     private cfg: FitbitConfig,
     private f: Fetch = fetch as unknown as Fetch,
+    private warn: (msg: string) => void = (msg) => console.warn(msg),
   ) {}
+
+  /** One data type failing (say, no weight scope) shouldn't lose the other two, but it should be logged. */
+  private miss(what: string) {
+    return (e: unknown): null => {
+      this.lastError = `${what}: ${(e as Error).message}`;
+      this.warn(`fitbit ${this.lastError}`);
+      return null;
+    };
+  }
 
   private async get(tok: FitTokens, path: string, params: Record<string, string>): Promise<unknown> {
     const res = await this.f(`${HEALTH_BASE}/${path}?${new URLSearchParams(params).toString()}`, { headers: { Authorization: `Bearer ${tok.access}` } });
@@ -218,10 +238,12 @@ export class FitbitClient {
   /** Steps, sleep and weight for `day` (and the steps for the day before it, from the same call). */
   async day(tok: FitTokens, day: string, dayBefore: string, dayAfter: string): Promise<FitDay> {
     const [steps, sleep, weight] = await Promise.all([
-      this.post(tok, "dataTypes/steps/dataPoints:dailyRollUp", { range: { start: { date: civil(dayBefore) }, end: { date: civil(dayAfter) } }, windowSizeDays: 1 }).catch(() => null),
-      this.get(tok, "dataTypes/sleep/dataPoints", { filter: `sleep.interval.civil_end_time >= "${dayBefore}T12:00:00"`, page_size: "25" }).catch(() => null),
-      this.get(tok, "dataTypes/weight/dataPoints", { filter: `weight.sample_time.civil_time >= "${day}T00:00:00"`, page_size: "50" }).catch(() => null),
+      this.post(tok, "dataTypes/steps/dataPoints:dailyRollUp", { range: { start: { date: civil(dayBefore) }, end: { date: civil(dayAfter) } }, windowSizeDays: 1 }).catch(this.miss("steps")),
+      this.get(tok, "dataTypes/sleep/dataPoints", { filter: `sleep.interval.civil_end_time >= "${dayBefore}T12:00:00"`, pageSize: "25" }).catch(this.miss("sleep")),
+      // Google's docs filter sample types on physical (UTC) time; a day early covers every time zone, and weightFor keeps only `day`.
+      this.get(tok, "dataTypes/weight/dataPoints", { filter: `weight.sample_time.physical_time >= "${dayBefore}T00:00:00Z"`, pageSize: "50" }).catch(this.miss("weight")),
     ]);
+    if (steps === null && sleep === null && weight === null) throw new Error(`Google Health answered none of steps, sleep or weight (${this.lastError ?? "no reason given"})`);
     const s = sleepFor(sleep, day);
     const w = weightFor(weight, day);
     return { day, steps: stepsByDay(steps)[day] ?? null, sleepMin: s?.minutes ?? null, wokeAt: s?.wokeAt ?? null, weightLb: w?.lb ?? null, weighedAt: w?.at ?? null };

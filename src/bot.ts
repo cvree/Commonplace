@@ -83,7 +83,7 @@ import { GameLog, gameSummary, playingFrom, sessionLines, duration } from "./gam
 import { isDisallowedIntents } from "./startup.js";
 import { Routines, type FeatureDM } from "./routines.js";
 import { FORMS, defaultSub, formDef, formLinks, formsCard, inviteCard, inviteMenu, isDue, reminderCard, whenLabel as formWhen, whenMenus, type FormSub, type FormSubs } from "./forms.js";
-import { FitbitClient, authUrl, checkinText, codeFrom, exchangeCode, fitLine, refreshTokens, type FitDay, type FitTokens } from "./fitbit.js";
+import { FitbitClient, authUrl, checkinText, codeFrom, exchangeCode, fitLine, isSignedOut, refreshTokens, type FitDay, type FitTokens } from "./fitbit.js";
 import { inDaysLabel, birthdayCard, birthdayReminder, featureCard, hourLabel, hourMenu, leadsLabel, leadsMenu, offCard, parseLeads, removeMenu, DAILY_HOURS, type Card, type PersonRow } from "./setup.js";
 import { PLAIN_TAKE, QUOTE_BANK, answerQuiz, cleanQuote, isQuoteChannel, isVocabChannel, pickQuote, pickWord, quizCard, quoteCard, seedOf, vocabFromPost, wordsFromSaved, type QuizState, type QuoteTake, type Word } from "./daily.js";
 import { WELCOME_CHANNEL, faq, findFaq, renderChecklist, welcomeButtons, welcomePosts, type ChannelIds, type CheckItem } from "./welcome.js";
@@ -176,7 +176,7 @@ export class Dodo implements ConnectorBackend {
       featureOn: (guildId, userId, key) => this.featureOn(guildId, userId, key),
       enabled: { fitbit: Boolean(config.fitbit) },
     });
-    this.fitbit = config.fitbit ? new FitbitClient(config.fitbit) : null;
+    this.fitbit = config.fitbit ? new FitbitClient(config.fitbit, undefined, (m) => log(m)) : null;
     this.paper = new PaperService({
       store,
       brain,
@@ -2111,7 +2111,7 @@ export class Dodo implements ConnectorBackend {
         for (const c of this.store.statesLike(`fit-on:${guild.id}:`)) {
           if (c.value !== "1") continue;
           const uid = c.key.split(":")[2]!;
-          await this.fitbitSync(guild, uid).catch((e) => log("fitbit sync error", e));
+          await this.fitbitSync(guild, uid).catch((e) => (isSignedOut(e) ? this.fitbitSignedOut(guild, uid) : log("fitbit sync error", e)));
         }
       }
       await this.formTick(guild, { date: clock.date, weekday: clock.weekday, hour: clock.hour }).catch((e) => log("form reminders error", e));
@@ -2321,6 +2321,17 @@ export class Dodo implements ConnectorBackend {
     }
     const last = this.store.getState(`fit-last:${guildId}:${userId}`);
     return { fitbitConnected: connected, fitbitUrl: authUrl(this.config.fitbit, state), fitbitLast: last ? `${discordTime(Number(last), "R")}` : undefined };
+  }
+
+  /** Google dropped the sign-in (revoked or expired): forget it and, once, DM a fresh sign-in card. */
+  private async fitbitSignedOut(guild: Guild, userId: string, dm = true): Promise<void> {
+    this.store.setState(`fit-tok:${guild.id}:${userId}`, "");
+    this.store.setState(`fit-state:${guild.id}:${userId}`, "");
+    log(`fitbit: Google signed out ${userId}`);
+    if (!dm) return;
+    const card = this.featureSetupCard(guild, userId, "fitbit");
+    const member = await guild.members.fetch(userId).catch(() => null);
+    if (card && member) await member.send({ content: "⌚ Google signed me out of your Fitbit, so I've paused syncing. Sign in again below and it picks up where it left off.", embeds: card.embeds, components: card.components }).catch((e) => log("fitbit signed-out DM failed", e));
   }
 
   private fitDay(guildId: string, userId: string, day: string): FitDay | null {
@@ -2598,8 +2609,15 @@ export class Dodo implements ConnectorBackend {
       }
       if (parts[2] === "sync") {
         await i.deferReply({ ephemeral: Boolean(i.guildId) });
-        const d = await this.fitbitSync(guild, uid, true);
-        return void (await i.editReply(d ? `🔄 Synced: ${fitLine(d) || "nothing new from your watch yet today"}.` : "I couldn't reach Google Health. Try **Reconnect**."));
+        let why = "";
+        const d = await this.fitbitSync(guild, uid, true).catch(async (e) => {
+          if (isSignedOut(e)) {
+            await this.fitbitSignedOut(guild, uid, false);
+            why = "Google signed me out of your Fitbit. Tap **Reconnect** and sign in again.";
+          } else why = `I couldn't reach Google Health: ${(e as Error).message.slice(0, 200)}`;
+          return null;
+        });
+        return void (await i.editReply(d ? `🔄 Synced: ${fitLine(d) || "nothing new from your watch yet today"}.` : why || "I couldn't reach Google Health. Try **Reconnect**."));
       }
     }
     if (kind === "fbm" && i.isModalSubmit()) {
