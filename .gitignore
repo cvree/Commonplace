@@ -5,3 +5,5 @@ data/
 *.db
 *.db-*
 cookies.txt
+.deploy-status.json
+.deploy.lock

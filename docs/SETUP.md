@@ -87,7 +87,9 @@ Google gives everyone one small server for free, forever. You do need a card on 
    ```
    You should see "Logged in as…" and then it saving your server's history. Press **Ctrl+C** to stop watching. The bot keeps running.
 
-**To update later:** SSH in, `cd dodo`, then `bash deploy/update.sh`.
+**Updates are automatic.** Every 5 minutes the server checks GitHub, and when something new is merged to main it pulls, builds and restarts Dodo by itself. If the new version doesn't build or keeps crashing, it puts the previous one back, so Dodo stays up. Dodo DMs the server owner what's new after each update (or that one was rolled back), and `/status` shows the version it's running and when it last checked.
+
+To update by hand anyway: SSH in, `cd dodo`, then `bash deploy/update.sh`. To see what the update timer did: `journalctl -u dodo-update -n 50`. To turn automatic updates off: `sudo systemctl disable --now dodo-update.timer`.
 
 ## 4. iPhone: two-tap saving from Instagram, YouTube, TikTok, Safari
 

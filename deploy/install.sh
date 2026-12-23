@@ -56,6 +56,7 @@ WantedBy=multi-user.target
 UNIT
 sudo systemctl daemon-reload
 sudo systemctl enable dodo >/dev/null
+bash deploy/install-timer.sh
 
 echo
 echo "Almost done:"
