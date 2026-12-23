@@ -37,7 +37,7 @@ phone, tap your profile picture (top right) to check which account you're in.
    Paste the Client ID, press Enter, paste the Client secret (it stays hidden), press Enter. It saves both in
    `.env` and restarts Dodo. (By hand instead: put `GOOGLE_HEALTH_CLIENT_ID=` and `GOOGLE_HEALTH_CLIENT_SECRET=`
    in `~/dodo/.env`, then `sudo systemctl restart dodo`.)
-5. In Discord, run `/roles` to redraw the menu. A new **⌚ Fitbit sync** role appears in the welcome channel.
+5. In Discord, run `/server roles` to redraw the menu. A new **⌚ Fitbit sync** role appears in the welcome channel.
    Tap it and follow the DM: open the sign-in link, pick your Fitbit's Google account, tap **Allow**, and copy the
    `http://localhost/…` address you land on (the page won't load; that's expected). Tap **Paste the link** and paste it.
    Dodo syncs right away and then every hour.

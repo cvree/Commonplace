@@ -183,8 +183,8 @@ const LABELS: Record<Role, string> = {
 };
 
 const FIXES: Partial<Record<Role, string>> = {
-  goals: "Post your month's goals in #checklist-goals (text or a photo), or use `/paper goals`.",
-  vocab: "Save words in a channel named #vocab-words, or point the paper at one with `/paper map role:vocab`.",
+  goals: "Post your month's goals in #checklist-goals (text or a photo), or use `/printout goals`.",
+  vocab: "Save words in a channel named #vocab-words, or point the paper at one with `/printout map role:vocab`.",
   quotes: "Save full quotes (with who said them) in #quotes-to-quote or a \"Quote: …\" thread.",
   today: "Write plans with a time in #today (\"Mon 6pm dinner at Sol's\"), or connect Google Calendar.",
 };

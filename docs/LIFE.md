@@ -22,7 +22,7 @@ Every saved message is filed into a bucket (gifts, skin, meals, faith, wins, mon
 
 ## The gardener
 
-`/setup` (or `/garden plan`) shows how it would organize the server. **Nothing changes until you tap _Do it_.**
+`/server plan` shows how it would organize the server. **Nothing changes until you tap _Do it_.**
 
 - **Sorts** every channel into its area from its name (`skin-track` → Body, `prayers` → Heart, `vocab-words` → Mind). If the name doesn't say, it looks at the category name (`sam school s.26` → Work), then asks the AI using **only the channel's name**, never its messages. It doesn't ask about save-only or private channels.
 - **Archives** channels with no messages in 60 days (`QUIET_DAYS`) by moving them to 🗄️ Archive. It never deletes them. Every area keeps at least one channel. Prefer to keep them? Tap **Do it, but don't archive**.
@@ -30,26 +30,26 @@ Every saved message is filed into a bucket (gifts, skin, meals, faith, wins, mon
 - **Fills gaps**: an area with no channel gets one starter channel, HQ gets #today and #ask, and each person gets a private journal if they have no private channel.
 - **Renames** only when two people's channels would sit side by side with the same name (`life-goals` → `life-goals-sam` and `life-goals-alex`).
 - **Respects your own categories.** A category you made where most channels already belong to one area (say *Fitness Stuff* with #workouts and #sleep) becomes that area's home, keeping its name, instead of a new 💪 Body appearing beside it. A category built around something else (*Start Here*, *Esports Lounge*, a game, a club) is left exactly as it is. Catch-alls like *Other* or *Text Channels* are sorted as usual.
-- **Keeps your order.** Categories stay in the order you put them; new area categories slot in after the last area that was already there. Inside a category, channels that were already there keep their order and new arrivals go underneath (a new #inbox, #today or #ask goes on top). `/optimize` still puts your busiest areas on top, because that's what it's for.
+- **Keeps your order.** Categories stay in the order you put them; new area categories slot in after the last area that was already there. Inside a category, channels that were already there keep their order and new arrivals go underneath (a new #inbox, #today or #ask goes on top). `/server optimize` still puts your busiest areas on top, because that's what it's for.
 - **Removes** old categories once they're empty.
 - **Never changes who can see a channel.** Moving keeps each channel's permissions exactly as they were, and private channels go to their owner's 🔒 category.
-- **Undo**: tap **Undo** under the result, or `/garden undo`. Channels go back where they were with their old names. Removed categories come back. New channels that nobody used are removed.
+- **Undo**: tap **Undo** under the result, or `/server undo`. Channels go back where they were with their old names. Removed categories come back. New channels that nobody used are removed.
 - **Monthly**: on the 1st, if it has ideas, it says so in #today with a **Show me** button.
 
 The bot needs **Manage Channels** and **Manage Roles** (to make the private categories). See [SETUP.md](SETUP.md), step 1.
 
 ## Doing only part of it
 
-Under every `/setup` and `/optimize` preview there are two menus:
+Under every `/server plan` and `/server optimize` preview there are two menus:
 
-- **What to change**: sort channels into areas, archive quiet channels, add missing channels, rename, remove empty categories, reorder, and (for `/optimize`) fill topics and the server guide.
+- **What to change**: sort channels into areas, archive quiet channels, add missing channels, rename, remove empty categories, reorder, and (for `/server optimize`) fill topics and the server guide.
 - **Which areas**: any of the life areas, plus everyone's 🔒 private categories.
 
 The preview redraws as you pick, and the button becomes **Do just this**. Nothing outside your picks changes. Undo works the same.
 
-## Building one thing: `/build`
+## Building one thing: `/server build`
 
-`/build` adds just the channels one thing needs, and nothing else in the server changes:
+`/server build` adds just the channels one thing needs, and nothing else in the server changes:
 
 - **HQ basics**: #inbox, #today, #ask, #reminders
 - **Games**: a 🎮 Games category with #game-time, #looking-for-group, #clips and #game-notes. Tidy-ups leave this category alone.
@@ -59,49 +59,49 @@ The preview redraws as you pick, and the button becomes **Do just this**. Nothin
 - **Server guide**: #server-guide with the pinned map
 - **Any life area** (Goals, Body, Heart, Mind, People, Work, Money, Home): that area's full set of channels
 
-Channels you already have are skipped. Each new channel gets a topic and a short pinned intro. **Undo** (or `/garden undo`) removes them again if nobody used them.
+Channels you already have are skipped. Each new channel gets a topic and a short pinned intro. **Undo** (or `/server undo`) removes them again if nobody used them.
 
 ## The optimizer
 
-`/optimize` redesigns the server around the channels you actually use. It does everything the gardener does, plus:
+`/server optimize` redesigns the server around the channels you actually use. It does everything the gardener does, plus:
 
-- **Ranks your areas** by your messages from the last 90 days (or everyone's with `/optimize for:everyone`, or when you've posted fewer than 20). The busiest areas move to the top, right under HQ, and the busiest channels go first inside each category.
+- **Ranks your areas** by your messages from the last 90 days (or everyone's with `/server optimize for:everyone`, or when you've posted fewer than 20). The busiest areas move to the top, right under HQ, and the busiest channels go first inside each category.
 - **Grows busy areas**: your three busiest areas get up to two channels each that they're missing (Work gets #wins, Body gets #meals, Mind gets #reading…). Each new channel gets a topic and a short pinned intro.
 - **One clean style**: channel names become plain lowercase words with hyphens (`📚┃Quotes to Quote!` → `quotes-to-quote`); the category carries the emoji. A name is left alone if another channel already has the clean version.
 - **Fills empty topics** with one plain line about what the channel holds. Topics you wrote are never touched.
 - **#server-guide**: a pinned map of every public section and channel at the top of HQ, updated whenever the optimizer or gardener runs. Private 🔒 categories are left out of it.
 
-Same rules as the gardener: a preview first, nothing changes until you tap **Redesign it**, who can see what never changes, and **Undo** (or `/garden undo`) puts back names, places, order and topics, removes the guide and intros, and removes new channels nobody used.
+Same rules as the gardener: a preview first, nothing changes until you tap **Redesign it**, who can see what never changes, and **Undo** (or `/server undo`) puts back names, places, order and topics, removes the guide and intros, and removes new channels nobody used.
 
-## The steward: the same shape every week (`/tidy`, `/transfer`)
+## The steward: the same shape every week (`/server tidy`, `/server transfer`)
 
 The gardener sorts by life area. The steward keeps **your** layout steady once it's how you like it. It never moves a channel into a different live category.
 
-- **Every Sunday around 6 PM** (on by default, `/tidy settings auto:false` to stop): inside each category, channels in active use (8+ messages in 30 days) move up and quiet ones sink, keeping their order otherwise. A channel with no message for 60 days (`quiet_days`) goes to 🗄️ Archive, as long as its category keeps one channel. An archived channel you use again goes back to the category it came from. Dodo DMs you what moved, with **Undo**.
-- **Never moved:** channels pinned with `/tidy pin`, Dodo's own channels (welcome, inbox, today, ask, recap, server guide, printouts), check-in log channels, private channels.
-- **New channels get a look.** If a new channel repeats one you have (same words, synonyms like food/meals or gym/workouts, or a check-in that already logs elsewhere, like a new #weight when weight logs in #skin-track), Dodo posts in it: *Use #skin-track instead*, *Bring back #meals instead* (from the archive), or *Keep*. Anything already posted moves over. `/tidy settings check_new:false` turns this off.
-- **Archive weeding** (`/tidy archive`, and a button in the Sunday DM): never-used archived channels, archived twins of a live channel, and nearly-empty ones quiet for 4+ months. Each is one tap: **Merge** (moves every message, then deletes) or **Delete**, each with a second "are you sure". "Keep the rest" stops it asking.
-- **`/transfer from to`** moves every message from a channel or thread into another, oldest first, as forwarded messages that keep their original date, under a "Moved here from #…" line. Threads come along as threads of the same name. Check-ins that logged in the old channel log in the new one, and their dated lines there ("12.18 weight 178.6 10:20am") are added to the chart. Then: **Delete**, **Archive** or **Keep** the old one.
+- **Every Sunday around 6 PM** (on by default, `/server tidy settings auto:false` to stop): inside each category, channels in active use (8+ messages in 30 days) move up and quiet ones sink, keeping their order otherwise. A channel with no message for 60 days (`quiet_days`) goes to 🗄️ Archive, as long as its category keeps one channel. An archived channel you use again goes back to the category it came from. Dodo DMs you what moved, with **Undo**.
+- **Never moved:** channels pinned with `/server tidy pin`, Dodo's own channels (welcome, inbox, today, ask, recap, server guide, printouts), check-in log channels, private channels.
+- **New channels get a look.** If a new channel repeats one you have (same words, synonyms like food/meals or gym/workouts, or a check-in that already logs elsewhere, like a new #weight when weight logs in #skin-track), Dodo posts in it: *Use #skin-track instead*, *Bring back #meals instead* (from the archive), or *Keep*. Anything already posted moves over. `/server tidy settings check_new:false` turns this off.
+- **Archive weeding** (`/server tidy archive`, and a button in the Sunday DM): never-used archived channels, archived twins of a live channel, and nearly-empty ones quiet for 4+ months. Each is one tap: **Merge** (moves every message, then deletes) or **Delete**, each with a second "are you sure". "Keep the rest" stops it asking.
+- **`/server transfer from to`** moves every message from a channel or thread into another, oldest first, as forwarded messages that keep their original date, under a "Moved here from #…" line. Threads come along as threads of the same name. Check-ins that logged in the old channel log in the new one, and their dated lines there ("12.18 weight 178.6 10:20am") are added to the chart. Then: **Delete**, **Archive** or **Keep** the old one.
 - **`/checkin where`** points a check-in at a channel you already use. In a shared channel a line has to start with the check-in's name (an optional date first), so notes stay notes.
 
 ## Check-ins
 
-Each person taps **Start all 52** (or **Start with 12 basics** ⭐) on the card in #today, or runs `/life start`.
+Each person taps **Start all 52** (or **Start with 12 basics** ⭐) on the card in #today, or runs `/checkin life start`.
 
 - **Morning (8:00, `MORNING_HOUR`)**: your daily morning habits, anything due today (weekly, monthly, quarterly, yearly), and the next **2 one-time setups**. One-time setups come 2 at a time until all are done or skipped.
 - **Evening (21:00, `EVENING_HOUR`)**: evening habits (routine, sleep lock, tabs, home reset).
 - Tap a button when it's done (tap again to undo). **⏭️ Skip** a setup that isn't for you right now. **📖 How** shows the steps. **📋 My board** shows all 52.
-- Check-ins post in #today with a ping. `/life checkins` switches to DMs or pauses them.
+- Check-ins post in #today with a ping. `/checkin life checkins` switches to DMs or pauses them.
 - **Sunday review** adds a scorecard for each person (systems running, check-offs this week, what's solid, what's slipping, the next setup) and birthdays in the next 30 days.
 
 Some systems run themselves from what you post:
-- **Birthdays**: "Mom's birthday is March 3" (or `/birthday`) → a ping a week before with the gift ideas you saved for her, and another on the day. `/birthdays` lists them.
+- **Birthdays**: "Mom's birthday is March 3" (or `/birthdays add`) → a ping a week before with the gift ideas you saved for her, and another on the day. `/birthdays` lists them.
 - **Decision Journal**: anything filed as a decision gets a ⏳ and a reminder 3 months later: how did it turn out?
 - **Mood Shift Playlist**: a low mood score ("mood 3/10") gets back up to 5 songs you saved in your mood channel.
 - **Packing Checklist**: a trip in your plans gets the packing list. "packing list" shows it anytime, and "pack: sunglasses" adds to yours for good.
 - **Gift Ideas, Reading Capture, Beautiful Life Doc, Friday Highlights**: posting in their channels counts as doing them.
 
-Commands: `/life board`, `/life system <name or number>`, `/life on <name>`, `/life off <name>`, `/life checkins`, `/life start`.
+Commands: `/checkin life board`, `/checkin life system <name or number>`, `/checkin life on <name>`, `/checkin life off <name>`, `/checkin life checkins`, `/checkin life start`.
 
 ## The 52 systems
 
@@ -217,7 +217,7 @@ Plus Dodo extras: 🌅 morning & evening habit check-ins, 📱 screen time, 🎮
 - **Grows with you.** Once every check-in you have is logged 5 of the last 7 days, I DM you one more to add, at most once a week.
 - **➕ Make your own.** Tap ➕ and I DM you five questions (name, emoji, what to ask, what kind of answer, what time). It becomes a role in the menu that anyone here can pick. `/checkin remove` takes it out again.
 - **Channels go where you'd look.** A check-in's channel is made the first time someone turns it on: in its area's category, a category of yours whose name fits that area, or the category that already holds channels about it. An existing channel with the same name is used as is.
-- `/checkin list` shows yours, `/checkin history` charts one, `/checkin time` changes when I ask. Each gets a line in your Sunday recap in #weekly-recap. `/roles` (admins) posts the menu again or makes missing roles.
+- `/checkin list` shows yours, `/checkin history` charts one, `/checkin time` changes when I ask. Each gets a line in your Sunday recap in #weekly-recap. `/server roles` (admins) posts the menu again or makes missing roles.
 
 ## 📆 Weekly recap
 
