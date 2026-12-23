@@ -440,7 +440,7 @@ export class Steward {
           );
         }
         if (plan.prune.length) rows.push(this.resultRows(guild.id, false, plan.prune.length)[0]!);
-        const when = this.autoOn(guild.id) ? "\n_I do this by myself every Sunday evening and DM you what moved. `/tidy settings` changes that._" : "";
+        const when = this.autoOn(guild.id) ? "\n_I do this by myself every Sunday evening and DM you what moved. `/server tidy settings` changes that._" : "";
         return void i.editReply({ content: `${renderTidy(plan, false)}${when}`.slice(0, 1990), components: rows });
       }
       case "archive": {
@@ -479,8 +479,8 @@ export class Steward {
       `• Weekly tidy: **${this.autoOn(guild.id) ? "on" : "off"}** (Sundays around ${TIDY_HOUR > 12 ? TIDY_HOUR - 12 : TIDY_HOUR} PM, DMs you what moved, one tap undoes it)`,
       `• A channel archives after **${this.quietDays(guild.id)} days** without a message (never pinned ones, check-in logs or Dodo's own)`,
       `• New-channel check: **${this.checkNewOn(guild.id) ? "on" : "off"}**`,
-      `• Pinned: ${pins.length ? pins.map((id) => `<#${id}>`).join(" ") : "none (`/tidy pin`)"}`,
-      "_Change any of it with `/tidy settings`._",
+      `• Pinned: ${pins.length ? pins.map((id) => `<#${id}>`).join(" ") : "none (`/server tidy pin`)"}`,
+      "_Change any of it with `/server tidy settings`._",
     ].join("\n");
   }
 

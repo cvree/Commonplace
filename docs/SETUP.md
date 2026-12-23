@@ -135,8 +135,8 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 
 ## First run in Discord
 
-1. Dodo makes a read-only **#welcome-to-dodo** channel the first time it starts, with the FAQ and a **Start the guide** button. `/guide` walks each person through every feature and sets it up with them as they go (reminders, habits, birthdays, game time, screen time, calendar, daily printout), with Back, Skip and Finish later. New members get the button by DM. Deleted it? `/welcome` brings it back.
-2. Type `/setup`. The bot shows how it would organize the server into life areas (💪 Body, 💛 Heart, 🧠 Mind, 👥 People, 💼 Work, 💵 Money, 🏠 Home, plus 🧭 HQ and 🎯 Goals). It sorts the channels you already have, puts quiet ones in an archive, and adds only what's missing. Nothing is deleted, and who can see each channel doesn't change. Tap **Do it**. Changed your mind? Tap **Undo**.
+1. Dodo makes a read-only **#welcome-to-dodo** channel the first time it starts, with the FAQ and a **Start the guide** button. `/guide` walks each person through every feature and sets it up with them as they go (reminders, habits, birthdays, game time, screen time, calendar, daily printout), with Back, Skip and Finish later. New members get the button by DM. Deleted it? `/server welcome` brings it back.
+2. Type `/server plan`. The bot shows how it would organize the server into life areas (💪 Body, 💛 Heart, 🧠 Mind, 👥 People, 💼 Work, 💵 Money, 🏠 Home, plus 🧭 HQ and 🎯 Goals). It sorts the channels you already have, puts quiet ones in an archive, and adds only what's missing. Nothing is deleted, and who can see each channel doesn't change. Tap **Do it**. Changed your mind? Tap **Undo**.
 3. Each person taps **Start all 52** on the card in **#today** to turn on their life systems. Check-ins arrive every morning and evening. See [LIFE.md](LIFE.md).
 4. Post anything, anywhere. Watch for the reaction (🎬 💬 🎁 🧴 ⏰ …). That means it's filed.
 5. Ask in **#ask**, @mention the bot, or DM it: "what gift ideas do I have for mom?" Time words work: "what did I save last weekend?"
@@ -152,14 +152,32 @@ What it can do: search your saved stuff, list recent saves, show what's coming u
 | Get your packing list | Post "packing list". Add to it with "pack: sunglasses" |
 | Find something | Ask in #ask or DM the bot. Answers link to the original message. |
 
-### Optional commands
-`/setup` or `/garden plan` organize the server · `/optimize` redesign it around the channels you use most · `/build` add just one thing's channels (games, screen time, an area) · `/garden undo` put it back · `/life board` your 52 systems · `/life system` how one works · `/life checkins` DMs or pause · `/birthday` save a birthday · `/birthdays` list them · `/mode` choose what the bot does in a channel · `/modes` see all channels · `/review` weekly review now · `/chart` graph your logged numbers · `/calendar` connect your Google Calendar · `/status` what's saved and AI left today · `/export` download everything you can see as a file for any AI
+### Plain words (no commands needed)
+Tell Dodo what you want in a DM, in #ask, by @-ing it, by starting with "dodo," or with `/dodo say:`. It runs the same thing the command would:
 
-Getting started and game time: `/help` ask how anything works · `/guide` the step-by-step walkthrough that sets everything up with you (`/guide step:` jumps to one part; `/tour` does the same) · `/welcome` make or refresh the guide channel · `/games on`, `off`, `week`, `limit`, `forget` your game time (only you see it). `/screentime on` (walks you through taking the screenshot), `guide`, `week`, `goal`, `off`, `forget` your phone screen time (only you see it). `/macro 12.19` that day's food from your posts: calories, protein, sugar and more (only you see it; no year = the most recent one). `/timeline` your day in one view. `/printout` a page to print, `/printout every_day` one by DM each day. `/status` also shows a setup checklist.
+| Say | Runs |
+|---|---|
+| "print my paper", "print yesterday's paper" | `/printout now` |
+| "send me my paper every morning", "stop the daily paper" | `/printout schedule` |
+| "what did I eat yesterday", "macros for 12.19", "how much protein today" | `/macro` |
+| "turn on screen time", "my screen time this week", "screen time goal 2h" | `/screentime` |
+| "start tracking my games", "how long did I play this week", "game limit 90 minutes" | `/games` |
+| "log weight 178.6 at 7am", "start a water check-in", "chart my weight", "my check-ins" | `/checkin` |
+| "what did I do yesterday", "how was my week" | `/timeline`, `/recap now` |
+| "upcoming birthdays", "what's on my calendar this week" | `/birthdays list`, `/calendar week` |
+| "tidy up the server", "organize the server" (admins) | `/server tidy now`, `/server plan` |
+| "how do I fix a wrong filing?" | the FAQ |
+
+In a channel other people can see, Dodo answers with a **Do it** button instead, so private things (food, screen time) stay private. Words that delete things ("forget my screen time", "undo the tidy") never run from plain words; use the command. Anything that isn't a request is a question, answered from what's saved, as before. When the free rules don't recognize an order-sounding message ("show…", "turn…", "set…"), one quick AI call decides; otherwise plain words cost no AI.
+
+### The 13 commands
+`/dodo` every feature as one-tap buttons, or `say:` anything · `/guide` the walkthrough (`step:` jumps to one part, `question:` asks how something works) · `/checkin` daily check-ins: `log`, `on`, `off`, `time`, `where`, `list`, `history`, `new`, `remove`, `chart` (graph your posted numbers), and `life` (your 52 systems: `board`, `start`, `system`, `guide`, `on`, `off`, `checkins`) · `/printout` `now`, `schedule`, `edition`, `preview`, `sources`, `why`, `exclude`, `include` · `/screentime` `on`, `guide`, `week`, `goal`, `off`, `forget` (only you see it) · `/games` `on`, `off`, `week`, `limit`, `forget` (only you see it) · `/macro 12.19` that day's food from your posts (no year = the most recent one) · `/timeline` your day in one view · `/recap` `now`, `share`, `channel`, and `review` (the server's weekly review) · `/birthdays` `add`, `list` · `/calendar` `connect`, `disconnect`, `week` · `/server` for people who can manage channels: `plan` (organize by life area), `undo`, `optimize`, `build`, `tidy` (`now`, `archive`, `pin`, `unpin`, `settings`), `transfer`, `mode`, `modes`, `welcome`, `roles` · `/status` what's saved, AI left today, and a setup checklist.
+
+Old names map like this: /setup and /garden → `/server plan` and `/server undo`; /optimize, /build, /tidy, /transfer, /mode, /modes, /welcome, /roles → `/server …`; /life → `/checkin life`; /chart → `/checkin chart`; /paper → `/printout`; /birthday → `/birthdays add`; /review → `/recap review`; /help → `/guide question:` or `/dodo say:`; /tour → `/guide`; /export → **Export** in `/dodo`.
 
 ### Things it picks up on its own
 - **Photos:** a skin selfie, a screenshot of a quote, a product label. The bot looks at it and files it by what's in it.
-- **Numbers:** "skin 6/10", "slept 7h", "mood 4/5", "2L water" get a 📈 and show up in `/chart` and the Sunday review.
+- **Numbers:** "skin 6/10", "slept 7h", "mood 4/5", "2L water" get a 📈 and show up in `/checkin chart` and the Sunday review.
 
 ## Privacy
 
@@ -171,8 +189,8 @@ Each channel has a mode:
 | 🔐 **save-only** | yes | yes, by keyword | **never** |
 | 🚫 **off** | no (and anything saved earlier is deleted) | no | no |
 
-- Channels with names like *journal*, *diary*, *private*, *vent* start as **save-only**. Change any channel with `/mode`.
-- `/setup` gives each person a private 🔒 journal only they (and the bot) can see.
+- Channels with names like *journal*, *diary*, *private*, *vent* start as **save-only**. Change any channel with `/server mode`.
+- `/server plan` gives each person a private 🔒 journal only they (and the bot) can see.
 - Tidying the server never changes who can see a channel. To guess where a channel goes, the AI sees only channel names, never messages, and never the names of save-only or private channels.
 - **Answers never show something to someone who can't already see it.** If a match is in a channel the other person can't open, the bot DMs it to you instead of posting it.
 
@@ -193,4 +211,4 @@ Each channel has a mode:
 | Charts or the printout have empty boxes instead of words | Dodo's fonts live in `assets/fonts` and ship with the code. Run `bash deploy/update.sh` to pull them; if the folder is missing, `git status` will show why. |
 | The printout's news section is empty | Wikipedia's free feed didn't answer; the puzzles still print. It tries again on the next printout. |
 | Game time shows nothing | Turn on **Presence Intent** (step 1.2) and restart; `/status` shows whether it's on. Each person also needs Discord's **Settings → Activity Privacy → Share your detected activities** on, and `/games on`. |
-| No check-ins | Did you tap **Start** in #today (or run `/life start`)? Check-ins come at `MORNING_HOUR` and `EVENING_HOUR` in your `TIMEZONE`. |
+| No check-ins | Did you tap **Start** in #today (or run `/checkin life start`)? Check-ins come at `MORNING_HOUR` and `EVENING_HOUR` in your `TIMEZONE`. |

@@ -28,7 +28,7 @@ Nov 2, 2026). It's **off** until you add two keys to `.env`. Nothing changes for
    GOOGLE_HEALTH_CLIENT_SECRET=the client secret
    ```
    Then `sudo systemctl restart dodo`.
-6. In Discord, run `/roles` to redraw the menu. A new **⌚ Fitbit sync** role appears
+6. In Discord, run `/server roles` to redraw the menu. A new **⌚ Fitbit sync** role appears
    in the welcome channel. Tap it and follow the DM: open the sign-in link, tap Allow, and paste the
    `http://localhost/…` address you land on (the page won't load; that's expected).
 
