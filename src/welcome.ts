@@ -26,6 +26,11 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
       keys: ["started", "start", "begin", "guide", "tour", "walkthrough", "learn", "new", "onboarding", "tutorial"],
     },
     {
+      q: "Can I just tell Dodo what to do?",
+      a: `Yes. DM me, post in ${ch(ids, "ask")}, @ me, or use \`/dodo say:\`, in plain words: "print my paper", "what did I eat yesterday", "turn on screen time", "log weight 178.6 at 7am", "my game time this week", "how was my week". \`/dodo\` on its own shows every feature as a button. In a channel other people can see, I answer with a **Do it** button so the result stays private.`,
+      keys: ["tell", "plain", "words", "commands", "command", "menu", "buttons", "panel", "dodo", "do", "say", "type"],
+    },
+    {
       q: "Where do I post things?",
       a: `Anywhere Dodo can read. ${ch(ids, "inbox")} is the catch-all: drop a thought, a link, a photo, and Dodo files it and copies it to its home channel.`,
       keys: ["post", "save", "where", "drop", "put", "inbox"],
@@ -47,7 +52,7 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
     },
     {
       q: "What are check-ins and life systems?",
-      a: `52 small routines across 7 life areas. Turn them on with \`/guide\` or \`/life start\`; a morning and evening check-in arrives in ${ch(ids, "today")} (or by DM) with tap-to-check buttons. \`/life board\` shows them all, with this week's check-offs.`,
+      a: `52 small routines across 7 life areas. Turn them on with \`/guide\` or \`/checkin life start\`; a morning and evening check-in arrives in ${ch(ids, "today")} (or by DM) with tap-to-check buttons. \`/checkin life board\` shows them all, with this week's check-offs.`,
       keys: ["checkin", "check-in", "habit", "habits", "life", "systems", "morning", "evening"],
     },
     {
@@ -82,7 +87,7 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
     },
     {
       q: "Can I print my day?",
-      a: "`/printout` makes a PDF for one double-sided sheet: your day and tomorrow on the front; the week's big news, a sudoku, a word search made from your day, a riddle and a joke on the back (yesterday's answers are upside down at the bottom). Sundays get a second sheet with your week. Open it, tap Share → Print, choose double-sided. `/printout every_day` sends one by DM every evening or morning.",
+      a: "`/printout` makes a PDF for one double-sided sheet: your day and tomorrow on the front; the week's big news, a sudoku, a word search made from your day, a riddle and a joke on the back (yesterday's answers are upside down at the bottom). Sundays get a second sheet with your week. Open it, tap Share → Print, choose double-sided. `/printout schedule every_day` sends one by DM every evening or morning.",
       keys: ["print", "printout", "printable", "paper", "pdf", "puzzle", "sudoku", "news", "newspaper"],
     },
     {
@@ -92,7 +97,7 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
     },
     {
       q: "What do the channel modes mean?",
-      a: "🧠 **full**: saved, searchable, read by the AI. 🔐 **save-only**: saved and keyword-searchable, never sent to the AI. 🚫 **off**: ignored, and anything saved is deleted. Change one with `/mode`; see all with `/modes`.",
+      a: "🧠 **full**: saved, searchable, read by the AI. 🔐 **save-only**: saved and keyword-searchable, never sent to the AI. 🚫 **off**: ignored, and anything saved is deleted. Change one with `/server mode`; see all with `/server modes`.",
       keys: ["mode", "modes", "full", "save-only", "off", "ai", "ignore"],
     },
     {
@@ -102,7 +107,7 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
     },
     {
       q: "Can it track numbers like sleep or skin?",
-      a: "Post them plainly: \"slept 7h\", \"skin 6/10\", \"2L water\". You'll see 📈, and `/chart` graphs them. They show up in the Sunday review too.",
+      a: "Post them plainly: \"slept 7h\", \"skin 6/10\", \"2L water\". You'll see 📈, and `/checkin chart` graphs them. They show up in the Sunday review too.",
       keys: ["number", "numbers", "track", "sleep", "skin", "chart", "graph", "weight", "mood"],
     },
     {
@@ -122,7 +127,7 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
     },
     {
       q: "How do I reorganize the server?",
-      a: "`/setup` (or `/garden plan`) shows a preview of a tidier layout first; nothing changes until you tap Do it. `/garden undo` puts it back.",
+      a: "`/server plan` shows a preview of a tidier layout first; nothing changes until you tap Do it. `/server undo` puts it back.",
       keys: ["organize", "reorganize", "setup", "garden", "channels", "layout", "tidy", "clean"],
     },
   ];
@@ -190,7 +195,7 @@ export function welcomePosts(ctx: WelcomeContext): string[] {
   ].join("\n");
 
   const items = faq(ids);
-  const faqPost = ["## FAQ", ...items.map((it) => `**${it.q}**\n${it.a}`), "", "More questions? `/help` followed by your question, or ask in " + ch(ids, "ask") + "."].join("\n\n");
+  const faqPost = ["## FAQ", ...items.map((it) => `**${it.q}**\n${it.a}`), "", "More questions? `/guide question:` followed by your question, or ask in " + ch(ids, "ask") + "."].join("\n\n");
   // Discord caps a message at 2000 characters; split the FAQ if it grows.
   return [intro, places, ...splitPost(faqPost)];
 }

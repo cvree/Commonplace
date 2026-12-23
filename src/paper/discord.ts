@@ -137,7 +137,7 @@ export class PaperDiscord {
     const rows = this.paper.status(guild.id, userId, sourceChannels(guild, userId, this.store));
     const icon = { ok: "✅", empty: "◽", missing: "➖", off: "⏸️" } as const;
     const lines = rows.map((r) => `${icon[r.state]} **${r.label}**${r.channels.length ? `: ${r.channels.map((c) => `<#${c.id}>`).join(", ")}` : ""}${r.fix ? ` · ${r.fix}` : ""}`);
-    return ["🗂️ **What your Dodo Daily can read** (only channels you can see and Dodo can read; nothing here is shared)", ...lines, "-# `/paper exclude` keeps a channel out. `/paper include` puts it back."].join("\n").slice(0, 1900);
+    return ["🗂️ **What your Dodo Daily can read** (only channels you can see and Dodo can read; nothing here is shared)", ...lines, "-# `/printout exclude` keeps a channel out. `/printout include` puts it back."].join("\n").slice(0, 1900);
   }
 
   /** /paper sources | why | exclude | include | edition | preview */
@@ -146,7 +146,7 @@ export class PaperDiscord {
     if (sub === "sources") return void i.reply({ content: this.sourcesText(guild, i.user.id), ephemeral: true });
     if (sub === "why") {
       const issue = this.paper.paper.latestIssue(guild.id, i.user.id);
-      return void i.reply({ content: issue ? whyText(guild.id, issue) : "No Dodo Daily yet. Try `/paper preview`.", ephemeral: true });
+      return void i.reply({ content: issue ? whyText(guild.id, issue) : "No Dodo Daily yet. Try `/printout preview`.", ephemeral: true });
     }
     if (sub === "exclude" || sub === "include") {
       const ch = i.options.getChannel("channel", true);

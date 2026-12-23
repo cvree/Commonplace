@@ -203,7 +203,7 @@ function spec(key: string, g: string, f: FeatureInfo): CardSpec | null {
         steps: [
           `**Where should it go?** Tap below: your DMs, a private ${chan} channel just for you, or both. Now: **${where === "dm" ? "DMs" : where === "channel" ? chan : "both"}**.`,
           `Tap **Send a sample** to see one right now. Open it → Share → Print, double-sided${daily ? " (flip on the long edge)" : ""}.`,
-          daily ? "Prefer the old one-page sheet? Tap **Classic sheet**. `/paper sources` shows what your paper reads." : "Want more? Tap **Try Dodo Daily** for a four-page paper made from your goals, saves and plans.",
+          daily ? "Prefer the old one-page sheet? Tap **Classic sheet**. `/printout sources` shows what your paper reads." : "Want more? Tap **Try Dodo Daily** for a four-page paper made from your goals, saves and plans.",
           `Rather read it with coffee? Tap **${morning ? "Evenings instead" : "Mornings instead"}**.`,
         ],
         buttons: [

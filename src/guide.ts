@@ -230,6 +230,8 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
         "This guide takes about 5 minutes. Each step shows you one thing and **sets it up with you right here**. Nothing is turned on unless you tap it.",
         "",
         "Use **Back** and **Skip for now** any time. **Finish later** saves your place; `/guide` brings you back to it.",
+        "",
+        "No commands to learn: tell me what you want in plain words (\"print my paper\", \"what did I eat yesterday\") in a DM, or type `/dodo` for every feature as a button.",
       ];
       const resume = progress.at !== "hello" && progress.at !== "done" ? progress.at : null;
       actions.push(
@@ -289,7 +291,7 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
         "",
         "**Photos:** post a screenshot or photo and I read what's in it, so you can find it later by asking.",
         "",
-        "**Numbers:** post them plainly, like _\"slept 7h\"_, _\"skin 6/10\"_, _\"2L water\"_. You'll see 📈, `/chart` graphs them, and they show up in the Sunday review.",
+        "**Numbers:** post them plainly, like _\"slept 7h\"_, _\"skin 6/10\"_, _\"2L water\"_. You'll see 📈, `/checkin chart` graphs them, and they show up in the Sunday review.",
         "",
         "Nothing to set up here. Try one any time.",
       ];
@@ -321,7 +323,7 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
           "**Where should check-ins go?** Pick one below.",
           ctx.nextSetup
             ? `\n**Next:** ${ctx.nextSetup.emoji} **${ctx.nextSetup.name}** isn't set up yet. Tap **Set it up** and I'll walk you through it, one step at a time.`
-            : "\nAll your habits are set up. `/life board` shows them all.",
+            : "\nAll your habits are set up. `/checkin life board` shows them all.",
         ];
         const w = ctx.checkinsWhere ?? "today";
         actions.push(
@@ -431,7 +433,7 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
         ctx.paperEdition === "daily"
           ? "**`/printout`** makes your **Dodo Daily**: four pages with a planner (your goals and plans), a news page, a story with a word hunt from your saved words, and games with the answers under the fold."
           : "**`/printout`** turns it into one double-sided page with the week's news, a sudoku and a word search on the back.",
-        ctx.paperEdition === "daily" ? "`/paper sources` shows exactly which channels it reads; `/paper why` explains anything on it." : "🦤 **New: Dodo Daily**, a four-page paper made from your goals, saved words and plans. Tap **Try Dodo Daily** (only yours changes).",
+        ctx.paperEdition === "daily" ? "`/printout sources` shows exactly which channels it reads; `/printout why` explains anything on it." : "🦤 **New: Dodo Daily**, a four-page paper made from your goals, saved words and plans. Tap **Try Dodo Daily** (only yours changes).",
         "",
         ctx.printAuto ? on(`A fresh printout comes by DM every ${ctx.printAuto}.`) : "**Want one by DM every day?** Pick when, or just look at today's.",
       ];
@@ -479,12 +481,12 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
         "• Your 🔒 journal is private to you and me.",
         "• Game time, screen time, your day and printouts are only ever shown to you.",
         "",
-        "**Channel modes** (set per channel with `/mode`, see them all with `/modes`):",
+        "**Channel modes** (set per channel with `/server mode`, see them all with `/server modes`):",
         "🧠 **full**: saved, searchable, read by the AI.",
         "🔐 **save-only**: saved and keyword-searchable, never sent to the AI.",
         "🚫 **off**: ignored, and anything saved from it is deleted.",
         "",
-        "`/export` downloads everything you can see as one file.",
+        "**Export** in `/dodo` downloads everything you can see as one file.",
       ];
       break;
     }
@@ -494,10 +496,10 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
         "You can change channels here, so two extras for you:",
         "",
         `**Welcome channel:** ${ctx.welcomeMade ? "✅ it's there." : "a read-only channel with this guide's button and the FAQ, so new people can set themselves up."}`,
-        "**Tidy the layout:** I group channels by life area and archive quiet ones. You see a preview first; nothing changes until you tap **Do it**, and `/garden undo` puts it back.",
+        "**Tidy the layout:** I group channels by life area and archive quiet ones. You see a preview first; nothing changes until you tap **Do it**, and `/server undo` puts it back.",
         "**Redesign around what you use:** puts your busiest channels on top. Also preview first, one tap to undo.",
-        "**Same shape every week:** on Sundays channels you use move up inside your own categories, quiet ones go to the archive (and come back when you use them), and I DM you what moved with an Undo. A new channel that repeats one you have gets a \"use #that instead?\". `/tidy pin` keeps a channel in its spot.",
-        "**Merge two channels:** `/transfer` moves every message (and thread) from one into another, then offers to delete the old one.",
+        "**Same shape every week:** on Sundays channels you use move up inside your own categories, quiet ones go to the archive (and come back when you use them), and I DM you what moved with an Undo. A new channel that repeats one you have gets a \"use #that instead?\". `/server tidy pin` keeps a channel in its spot.",
+        "**Merge two channels:** `/server transfer` moves every message (and thread) from one into another, then offers to delete the old one.",
       ];
       if (ctx.inServer) {
         actions.push(
@@ -521,7 +523,7 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
           .filter((x) => x !== "hello" && x !== "done")
           .map((x) => `${chapterDone(x, ctx, progress) ? "✅" : "➖"} ${CHAPTER_EMOJI[x]} ${CHAPTER_TITLE[x]}`),
         "",
-        "Anything with ➖ is one tap away: **All steps** below, or `/guide` any time. Questions? `/help` + your question. 🦤",
+        "Anything with ➖ is one tap away: **All steps** below, or `/guide` any time. Questions? `/guide question:` + your question. 🦤",
       ];
       actions.push(row(button(gid("menu", g), "All steps", ButtonStyle.Secondary, "📋"), button(gid("go", g, "hello"), "Start over", ButtonStyle.Secondary, "🔁")));
       return { content: [head, "", ...body].join("\n").slice(0, 1990), components: actions };

@@ -34,7 +34,7 @@ export const SYSTEMS: LifeSystem[] = [
   {
     n: 1, id: "birthday-reminders", name: "Birthday Reminders", emoji: "🎂", area: "people", cadence: "quarterly", day: 3, basic: true,
     what: "Never miss a birthday. I keep everyone's date and remind you the day before and on the day.",
-    steps: ["Tell me birthdays in plain words: \"Mom's birthday is March 3\" (or `/birthday`).", "I remind you 7 days before and on the day, with your gift ideas for them.", "Every 3 months, add anyone who's missing."],
+    steps: ["Tell me birthdays in plain words: \"Mom's birthday is March 3\" (or `/birthdays add`).", "I remind you 7 days before and on the day, with your gift ideas for them.", "Every 3 months, add anyone who's missing."],
   },
   {
     n: 2, id: "password-manager", name: "Password Manager", emoji: "🔑", area: "home", cadence: "once",

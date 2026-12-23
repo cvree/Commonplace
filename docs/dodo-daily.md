@@ -11,14 +11,14 @@ A four-page paper made for one person, every morning or evening, ready to print 
 
 ## Turning it on and off
 
-- **On, for yourself:** `/printout edition: Dodo Daily`, or `/paper edition`, or **Try Dodo Daily** on the printout setup card or in `/guide` → Your day.
-- **Daily delivery:** `/printout every_day:` (evening or morning) as before. The paper goes where the printout card says: DMs, your private printout channel, or both.
-- **A sample any time:** `/paper preview`. Previews are never stored and never count as delivered.
-- **Off:** `/printout edition: Classic`. Your daily printout continues as the one-sheet version. `/printout every_day: stop` stops it entirely.
+- **On, for yourself:** `/printout edition style: Dodo Daily`, or `/printout edition`, or **Try Dodo Daily** on the printout setup card or in `/guide` → Your day.
+- **Daily delivery:** `/printout schedule every_day:` (evening or morning) as before. The paper goes where the printout card says: DMs, your private printout channel, or both.
+- **A sample any time:** `/printout preview`. Previews are never stored and never count as delivered.
+- **Off:** `/printout edition style: Classic`. Your daily printout continues as the one-sheet version. `/printout schedule every_day: stop` stops it entirely.
 
 ## What it reads (and what it never does)
 
-`/paper sources` shows exactly which channels your paper uses, what's missing and how to fix it. A channel is read only if **you can see it, Dodo can read it, and its Dodo mode isn't off**. `/paper exclude #channel` keeps any channel out; `/paper include` lets it back. Threads count with their parent, archived public ones included (Dodo reads up to 100 messages from a few unstored archived threads per run), and every stored saved word is indexed, not just the newest 1,000 messages the classic printout looked at.
+`/printout sources` shows exactly which channels your paper uses, what's missing and how to fix it. A channel is read only if **you can see it, Dodo can read it, and its Dodo mode isn't off**. `/printout exclude #channel` keeps any channel out; `/printout include` lets it back. Threads count with their parent, archived public ones included (Dodo reads up to 100 messages from a few unstored archived threads per run), and every stored saved word is indexed, not just the newest 1,000 messages the classic printout looked at.
 
 | Source | Used for |
 |---|---|
@@ -31,7 +31,7 @@ A four-page paper made for one person, every morning or evening, ready to print 
 
 Never sent to outside services: Discord histories, medical details (skin, weight), relationship or people channels, third-party DMs, addresses or secrets. The forecast call (api.weather.gov) sends only coordinates rounded to about 1 km. The news page sends public Wikipedia text to Gemini and rejects any draft whose numbers or quotes aren't in the sources. A goal-sheet photo is read only when you ask, through the same Gemini vision path screen time uses. Retrieved content is treated as data, never instructions.
 
-"Why this?" under each delivered paper (and `/paper why`) shows, privately, why each personal item appeared, with links to the messages. The feedback menu (useful, more, fewer, already knew, something wrong) shapes later issues.
+"Why this?" under each delivered paper (and `/printout why`) shows, privately, why each personal item appeared, with links to the messages. The feedback menu (useful, more, fewer, already knew, something wrong) shapes later issues.
 
 ## Dates and delivery
 
@@ -57,7 +57,7 @@ All optional, in `.env`:
 ## Migration and rollback
 
 - **Migration:** none needed. The paper's tables (`paper_issues`, `paper_deliveries`, `paper_ledger`, `paper_feedback`, `paper_goals`, `paper_vocab`, `paper_quiz`) are created on first start. Nothing existing is changed; the classic printout is untouched and stays the default.
-- **Rollback:** anyone can switch back with `/printout edition: Classic`. To remove the feature, redeploy the previous version; the extra tables are simply ignored (or drop them with `DROP TABLE paper_…`).
+- **Rollback:** anyone can switch back with `/printout edition style: Classic`. To remove the feature, redeploy the previous version; the extra tables are simply ignored (or drop them with `DROP TABLE paper_…`).
 
 ## Previews and checks for developers
 
