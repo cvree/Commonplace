@@ -113,6 +113,7 @@ import { PaperService } from "./paper/service.js";
 import { PaperDiscord, issueControls, paperNote, sourceChannels, withArchivedThreads } from "./paper/discord.js";
 import type { IssueTrigger } from "./paper/dates.js";
 import type { Issue } from "./paper/types.js";
+import { changesSince, readDeployStatus, readVersion, updateNotice, versionLines } from "./version.js";
 
 const log = (...args: unknown[]) => console.log(new Date().toISOString(), ...args);
 const DAY = 86_400_000;
@@ -272,6 +273,22 @@ export class Dodo implements ConnectorBackend {
 
   // ───────────────────────── startup ─────────────────────────
 
+  /** After a restart: tell the server owner what's new (or that an update was rolled back), once. */
+  private async announceUpdate(): Promise<void> {
+    const cur = readVersion();
+    const status = readDeployStatus();
+    const prev = this.store.getState("running_version");
+    const changes = cur && prev && prev !== cur.sha ? changesSince(prev, cur.sha) : [];
+    const { text, failureKey } = updateNotice(prev, cur, changes, status, this.store.getState("reported_update_failure"));
+    if (cur) this.store.setState("running_version", cur.sha);
+    if (failureKey) this.store.setState("reported_update_failure", failureKey);
+    if (!text) return;
+    const guild = this.client.guilds.cache.first();
+    const owner = guild ? await guild.fetchOwner().catch(() => null) : null;
+    if (owner) await owner.send({ content: text.slice(0, 1990), allowedMentions: { parse: [] } }).catch((e) => log("update DM failed", e));
+    log(text);
+  }
+
   private async onReady(): Promise<void> {
     log(`Logged in as ${this.client.user?.tag} in ${this.client.guilds.cache.size} server(s)`);
     // Timers first, so reminders and check-ins run while history is still loading.
@@ -286,6 +303,7 @@ export class Dodo implements ConnectorBackend {
     setInterval(() => this.routines.tick().catch((e) => log("check-in error", e)), 60_000);
     setInterval(() => this.steward.tick().catch((e) => log("tidy error", e)), 60_000);
     this.games.closeStale(); // sessions cut off while the bot was offline end where they were last seen
+    void this.announceUpdate().catch((e) => log("update notice error", e));
     void this.runBacklog();
     for (const guild of this.client.guilds.cache.values()) await this.syncGuild(guild);
   }
@@ -1075,7 +1093,7 @@ export class Dodo implements ConnectorBackend {
       case "status": {
         const s = this.store.stats(guild.id);
         await i.reply({
-          content: `📦 ${s.messages} messages saved · 🗂️ ${s.entries} filed · 🔗 ${s.links} links summarized · ⏰ ${s.reminders} reminders\n🔋 AI requests left today: ${this.brain.remaining("fast")} quick, ${this.brain.remaining("smart")} deep\n\n**Setup**\n${renderChecklist(this.setupChecks(guild, i.user.id))}`.slice(0, 1990),
+          content: `📦 ${s.messages} messages saved · 🗂️ ${s.entries} filed · 🔗 ${s.links} links summarized · ⏰ ${s.reminders} reminders\n🔋 AI requests left today: ${this.brain.remaining("fast")} quick, ${this.brain.remaining("smart")} deep\n${versionLines(readVersion(), readDeployStatus()).join("\n")}\n\n**Setup**\n${renderChecklist(this.setupChecks(guild, i.user.id))}`.slice(0, 1990),
           ephemeral: true,
         });
         return;
