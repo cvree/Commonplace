@@ -88,7 +88,7 @@ test("quotes: cleaned, not repeated, and a bank to start with", () => {
 });
 
 import { isQuoteChannel, isVocabChannel, vocabFromPost } from "../src/daily.js";
-import { authUrl, checkinText, codeFrom, exchangeCode, fitLine, refreshTokens, sleepFor, stepsByDay, weightFor } from "../src/fitbit.js";
+import { FitbitClient, authUrl, checkinText, codeFrom, exchangeCode, fitLine, isSignedOut, refreshTokens, sleepFor, stepsByDay, weightFor } from "../src/fitbit.js";
 
 test("Quizit reads #vocab-words posts: defined lines as-is, bare words to define", () => {
   assert.ok(isVocabChannel("vocab-words"));
@@ -130,6 +130,31 @@ test("Fitbit: steps, sleep and weight read from Google Health answers into check
   assert.equal(checkinText("sleep", d), "6.8, woke 6:45am");
   assert.equal(fitLine(d), "8,430 steps · 6.8 h sleep · 182.4 lb");
   assert.equal(checkinText("weight", { ...d, weightLb: null }), null);
+});
+
+test("Fitbit: one hourly read asks Google for steps, sleep and weight, and says why when nothing comes back", async () => {
+  const cfg = { clientId: "cid", clientSecret: "sec" };
+  const tok = { access: "A", refresh: "R", expires: Infinity };
+  const seen: string[] = [];
+  const answer = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => "" });
+  const ok = async (url: string) => {
+    seen.push(decodeURIComponent(url.replace(/\+/g, " ")));
+    if (url.includes("steps")) return answer({ rollupDataPoints: [{ civilStartTime: { date: { year: 2026, month: 12, day: 18 } }, steps: { countSum: "5000" } }] });
+    if (url.includes("sleep")) return answer({ dataPoints: [{ sleep: { interval: { civilEndTime: { date: { year: 2026, month: 12, day: 18 }, time: { hours: 7, minutes: 5 } } }, summary: { minutesAsleep: "420" } } }] });
+    return { ok: false, status: 403, json: async () => ({}), text: async () => "no weight scope" };
+  };
+  const warned: string[] = [];
+  const d = await new FitbitClient(cfg, ok, (m) => warned.push(m)).day(tok, "2026-12-18", "2026-12-17", "2026-12-19");
+  assert.deepEqual(d, { day: "2026-12-18", steps: 5000, sleepMin: 420, wokeAt: "07:05", weightLb: null, weighedAt: null });
+  assert.ok(seen.some((u) => u.includes('weight.sample_time.physical_time >= "2026-12-17T00:00:00Z"')));
+  assert.ok(seen.some((u) => u.includes('sleep.interval.civil_end_time >= "2026-12-17T12:00:00"')));
+  assert.match(warned.join(), /weight: .*403/, "a failed data type is logged, not hidden");
+  const down = async () => ({ ok: false, status: 500, json: async () => ({}), text: async () => "boom" });
+  await assert.rejects(new FitbitClient(cfg, down, () => {}).day(tok, "2026-12-18", "2026-12-17", "2026-12-19"), /none of steps, sleep or weight/);
+  const revoked = async () => ({ ok: false, status: 400, json: async () => ({}), text: async () => '{"error":"invalid_grant"}' });
+  const err = await refreshTokens(cfg, { ...tok, expires: 0 }, revoked, 1).catch((e) => e);
+  assert.ok(isSignedOut(err), "a dead sign-in is told apart from a network blip");
+  assert.ok(!isSignedOut(await refreshTokens(cfg, { ...tok, expires: 0 }, down, 1).catch((e) => e)));
 });
 
 import { FORMS, defaultSub, formLinks, formsCard, inviteCard, isDue, reminderCard, whenLabel } from "../src/forms.js";
