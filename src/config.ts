@@ -29,6 +29,8 @@ export interface Config {
   geminiKey: string;
   fast: ModelLimits;
   smart: ModelLimits;
+  /** Meaning vectors for searching saves. Cheap: up to 100 saves per request. */
+  embed?: ModelLimits;
   timezone: string;
   dbPath: string;
   /** Folder for nightly database copies (null = no backups). */
@@ -78,6 +80,11 @@ export function loadConfig(): Config {
       model: env("GEMINI_SMART_MODEL", "gemini-3.8-flash"),
       perMinute: num("GEMINI_SMART_PER_MINUTE", 5),
       perDay: num("GEMINI_SMART_PER_DAY", 20),
+    },
+    embed: {
+      model: env("GEMINI_EMBED_MODEL", "gemini-embedding-001"),
+      perMinute: num("GEMINI_EMBED_PER_MINUTE", 30),
+      perDay: num("GEMINI_EMBED_PER_DAY", 900),
     },
     timezone: env("TIMEZONE", "America/Los_Angeles"),
     dbPath: env("DB_PATH", "data/dodo.db"),

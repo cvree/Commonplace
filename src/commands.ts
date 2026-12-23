@@ -230,6 +230,11 @@ export const commandData = [
     .addStringOption((o) => o.setName("day").setDescription("Like 12.19, 12/19/2026, today or yesterday (no year = the most recent one)"))
     .addBooleanOption((o) => o.setName("share").setDescription("Post it in the channel instead of just to you")),
   new SlashCommandBuilder()
+    .setName("saves")
+    .setDescription("Your Instagram saves: folders, search by meaning, and bringing them over (only you see them)")
+    .addStringOption((o) => o.setName("find").setDescription("Search your saves, like: that pasta reel").setMaxLength(200))
+    .addAttachmentOption((o) => o.setName("file").setDescription("Instagram's download file (.zip or saved_posts.json)")),
+  new SlashCommandBuilder()
     .setName("screentime")
     .setDescription("Track your phone screen time from a daily screenshot (only you see it)")
     .addSubcommand((s) => s.setName("on").setDescription("Start: I'll walk you through it and remind you each evening"))

@@ -3,6 +3,7 @@ import type { Config, ModelLimits } from "../config.js";
 import { VOICE } from "../personality.js";
 import type { Brain, GenerateRequest, Tier } from "./brain.js";
 import { Limiter, QuotaError } from "./limiter.js";
+import { EMBED_DIMS } from "../library.js";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -68,6 +69,7 @@ export class GeminiBrain implements Brain {
     const settings = [
       ["GEMINI_FAST_MODEL", this.config.fast.model],
       ["GEMINI_SMART_MODEL", this.config.smart.model],
+      ...(this.config.embed ? ([["GEMINI_EMBED_MODEL", this.config.embed.model]] as const) : []),
     ] as const;
     for (const [name, model] of settings) {
       try {
@@ -88,6 +90,24 @@ export class GeminiBrain implements Brain {
       }
     }
     return problems;
+  }
+
+  async embed(texts: string[], task: "document" | "query"): Promise<number[][]> {
+    const limits = this.config.embed ?? { model: "gemini-embedding-001", perMinute: 30, perDay: 900 };
+    await this.limiter.acquire(limits, { background: task === "document" });
+    try {
+      const res = await this.ai.models.embedContent({
+        model: limits.model,
+        contents: texts.slice(0, 100),
+        config: { taskType: task === "query" ? "RETRIEVAL_QUERY" : "RETRIEVAL_DOCUMENT", outputDimensionality: EMBED_DIMS },
+      });
+      const out = (res.embeddings ?? []).map((e) => e.values ?? []);
+      if (out.length !== Math.min(texts.length, 100) || out.some((v) => !v.length)) throw new Error("The AI sent back no search vectors");
+      return out;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) throw new QuotaError(`Google says slow down (${limits.model})`);
+      throw err;
+    }
   }
 
   async uploadFile(path: string, mimeType: string): Promise<{ fileUri: string; mimeType: string }> {

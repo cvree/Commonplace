@@ -37,6 +37,8 @@ import { CHANNEL_MODES, type ChannelMode, type StoredChannel, type StoredMessage
 import { AREAS, areaOfCollection, collection, collectionForChannel, defaultModeFor, emojiFor, isInboxLike } from "./collections.js";
 import { triage, planFor, type TriageInput, type TriageItem } from "./triage.js";
 import { extractUrls, platformOf, renderSummary, summarizeLink, worthSummarizing } from "./links.js";
+import { Library } from "./library.js";
+import { SavesUi } from "./saves.js";
 import { answerQuestion, jumpLink, searchQuery, splitByAudience } from "./answer.js";
 import { renderList } from "./lists.js";
 import { askModal, billChecklist, guideFor, guidePath, listLines, localTime, nextDaily, nextMonthly, parseBills, parseBirthdayLines, parseTime, renderWalkthrough, timeLabel, type Ask } from "./life/guides.js";
@@ -186,6 +188,13 @@ export class Dodo implements ConnectorBackend {
       worldNews: async (day) => (await this.worldFeed(day)).news,
     });
     this.paperUi = new PaperDiscord(this.paper, store);
+    this.saves = new SavesUi({
+      store,
+      brain,
+      library: new Library(store.db),
+      guildFor: (userId) => this.client.guilds.cache.find((g) => g.members.cache.has(userId)) ?? null,
+      log,
+    });
     this.steward = new Steward(() => this.client, store, {
       timezone: config.timezone,
       quietDays: config.quietDays,
@@ -196,6 +205,9 @@ export class Dodo implements ConnectorBackend {
 
   /** The weekly tidy, new-channel checks, archive weeding and /transfer. */
   readonly steward: Steward;
+
+  /** The Instagram saves library: shared reels, the one-time export import, folders and search by meaning. */
+  readonly saves: SavesUi;
 
   /** Dodo Daily, the four-page paper (a per-person printout style). */
   readonly paper: PaperService;
@@ -285,6 +297,7 @@ export class Dodo implements ConnectorBackend {
     setInterval(() => this.gameTick().catch((e) => log("game time error", e)), 60_000);
     setInterval(() => this.routines.tick().catch((e) => log("check-in error", e)), 60_000);
     setInterval(() => this.steward.tick().catch((e) => log("tidy error", e)), 60_000);
+    setInterval(() => this.saves.tick().catch((e) => log("saves library error", e)), 60_000);
     this.games.closeStale(); // sessions cut off while the bot was offline end where they were last seen
     void this.runBacklog();
     for (const guild of this.client.guilds.cache.values()) await this.syncGuild(guild);
@@ -434,6 +447,8 @@ export class Dodo implements ConnectorBackend {
   private async onDirectMessage(m: Message): Promise<void> {
     const guild = this.client.guilds.cache.find((g) => g.members.cache.has(m.author.id));
     if (!guild) return;
+    // Instagram's export file, sent to start (or add to) the saves library.
+    if (await this.saves.onDirectMessage(m, guild)) return;
     // A picture sent to Dodo by someone tracking screen time (or saying it's screen time) is their screenshot.
     if (hasImage(m)) {
       const prompted = m.reference?.messageId ? this.store.getState(`stprompt:${m.reference.messageId}`) : null;
@@ -579,6 +594,7 @@ export class Dodo implements ConnectorBackend {
       this.store.setBirthday(row.guild_id, item.group, month, day, row.author_id, row.id);
     }
     for (const url of urls) this.store.addLink(row.id, url, platformOf(url));
+    this.saves.onShared(row); // Instagram posts and reels also go into your saves library
 
     if (plan.reminder) {
       const target = this.reminderChannel(row.guild_id, row.channel_id);
@@ -657,6 +673,8 @@ export class Dodo implements ConnectorBackend {
 
   private async answer(m: Message, question: string, dmGuild?: Guild): Promise<void> {
     const guild = m.guild ?? dmGuild!;
+    // "find that pasta reel I saved": your Instagram saves answer, privately.
+    if (await this.saves.maybeAnswer(m, question, guild).catch((e) => (log("saves answer error", e), false))) return;
     const asker = guild.members.cache.get(m.author.id) ?? (await guild.members.fetch(m.author.id).catch(() => null));
     if (!asker) return;
     if ("sendTyping" in m.channel) await m.channel.sendTyping().catch(() => {});
@@ -750,6 +768,7 @@ export class Dodo implements ConnectorBackend {
             });
             const text = renderSummary(s, link.url);
             this.store.finishLink(link.message_id, link.url, "done", s.title, s.takeaways.join(" "));
+            this.saves.onSummary(link.message_id, link.url, s.title, [...s.takeaways, s.verdict, s.tags.join(", ")].join("\n"), s.creator);
             const e = this.store.entry(row.id);
             if (e) {
               this.store.saveEntry({ ...e, title: s.title, summary: s.verdict, tags: [...new Set([...s.tags, ...e.tags])].slice(0, 6) });
@@ -940,6 +959,12 @@ export class Dodo implements ConnectorBackend {
         if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
       });
     }
+    if ((i.isButton() || i.isStringSelectMenu() || i.isModalSubmit()) && i.customId.startsWith("lib:")) {
+      return this.saves.onComponent(i).catch(async (err) => {
+        log("saves button error", err);
+        if (!i.replied && !i.deferred) await i.reply({ content: this.friendlyError(err), ephemeral: true }).catch(() => {});
+      });
+    }
     if (i.isButton() && i.customId.startsWith("tour:")) return this.onTourButton(i);
     if (i.isStringSelectMenu() && i.customId.startsWith("pk:")) return this.onPickMenu(i);
     if (i.isButton()) {
@@ -1006,6 +1031,8 @@ export class Dodo implements ConnectorBackend {
       case "tidy":
       case "transfer":
         return this.steward.runCommand(i);
+      case "saves":
+        return this.saves.command(i);
       case "setup":
       case "garden": {
         if (i.commandName === "garden" && i.options.getSubcommand() === "undo") {
@@ -1428,6 +1455,8 @@ export class Dodo implements ConnectorBackend {
         return this.dailySubs(guildId)[userId]?.[key] !== undefined;
       case "fitbit":
         return this.store.getState(`fit-on:${guildId}:${userId}`) === "1";
+      case "library":
+        return this.saves.isOn(guildId, userId);
       case "forms":
         return Object.values(this.formSubs(guildId)[userId] ?? {}).some((s) => s.on);
       default:
@@ -1440,6 +1469,12 @@ export class Dodo implements ConnectorBackend {
     const off = (title: string, line: string): FeatureDM => ({ text: `**${title}.** ${line}`, card: offCard(title, line) });
     const card = (text: string): FeatureDM => ({ text, card: this.featureSetupCard(guild, member.id, key) ?? undefined });
     switch (key) {
+      case "library":
+        if (!on) {
+          this.saves.setOn(guild.id, member.id, false);
+          return off("🔖 Instagram saves are off the menu", "Your library is kept. `/saves` opens it any time.");
+        }
+        return { text: "🔖 **Your Instagram saves library is ready.** I sent you a DM to bring your saves over.", card: this.saves.setupCard(guild.id, member.id) };
       case "checkins": {
         if (!on) {
           if (this.store.lifeUser(guild.id, member.id)) this.store.setLifeDigest(guild.id, member.id, "off");
@@ -1907,6 +1942,7 @@ export class Dodo implements ConnectorBackend {
 
   private featureSetupCard(guild: Guild, userId: string, key: string): Card | null {
     if (key === "forms") return this.formsSetup(guild, userId);
+    if (key === "library") return this.saves.setupCard(guild.id, userId);
     const tz = this.config.timezone;
     const at = (h: number) => discordTime(localTime(tz, this.today(), h, 0), "t");
     const hour = this.dailySubs(guild.id)[userId]?.[key];

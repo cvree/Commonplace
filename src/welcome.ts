@@ -101,6 +101,11 @@ export function faq(ids: ChannelIds = new Map()): FaqItem[] {
       keys: ["link", "links", "reel", "reels", "youtube", "instagram", "tiktok", "video", "article", "summary"],
     },
     {
+      q: "Can Dodo keep my Instagram saves?",
+      a: `Yes. Share any post or reel to ${ch(ids, "inbox")} and it lands in your saves library too. To bring over everything you've saved before, \`/saves\` walks you through Instagram's download (tick **Saved**, pick **JSON**) and you send Dodo the file once. Your Instagram collections become folders, "Sort into folders for me" files the rest, and \`/saves find: that pasta reel\` searches by meaning. Only you see your saves.`,
+      keys: ["instagram", "insta", "saved", "saves", "save", "reels", "collections", "folders", "bookmarks", "library", "ig"],
+    },
+    {
       q: "Can it track numbers like sleep or skin?",
       a: "Post them plainly: \"slept 7h\", \"skin 6/10\", \"2L water\". You'll see 📈, and `/chart` graphs them. They show up in the Sunday review too.",
       keys: ["number", "numbers", "track", "sleep", "skin", "chart", "graph", "weight", "mood"],
