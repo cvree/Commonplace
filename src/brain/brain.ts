@@ -27,6 +27,11 @@ export interface Brain {
   uploadFile(path: string, mimeType: string): Promise<{ fileUri: string; mimeType: string }>;
   /** Requests left today for a tier. */
   remaining(tier: Tier): number;
+  /**
+   * Meaning vectors for up to 100 texts (search by meaning). "query" is a search, "document" is a thing being searched.
+   * Optional: without it, search falls back to words.
+   */
+  embed?(texts: string[], task: "document" | "query"): Promise<number[][]>;
 }
 
 /** Parse JSON from a model reply, tolerating stray code fences. */

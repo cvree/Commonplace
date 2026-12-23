@@ -289,12 +289,15 @@ export function guideView(c: ChapterId, ctx: GuideContext, progress: GuideProgre
         "**Links and reels:** share a YouTube, Instagram or TikTok link (or an article) and about a minute later you get 3 plain takeaways and a _worth it?_ line.",
         `• On your phone: in the app tap **Share → Discord →** ${ch(ctx, "inbox")} **→ Send**.`,
         "",
+        "**Your Instagram saves:** every post or reel you share here also goes into your own saves library, in folders, found by meaning. Tap **My Instagram saves** to bring over everything you saved before (about 2 minutes to ask Instagram for the file).",
+        "",
         "**Photos:** post a screenshot or photo and I read what's in it, so you can find it later by asking.",
         "",
         "**Numbers:** post them plainly, like _\"slept 7h\"_, _\"skin 6/10\"_, _\"2L water\"_. You'll see 📈, `/checkin chart` graphs them, and they show up in the Sunday review.",
         "",
         "Nothing to set up here. Try one any time.",
       ];
+      actions.push(row(button("lib:home", "My Instagram saves", ButtonStyle.Secondary, "🔖")));
       break;
     }
 

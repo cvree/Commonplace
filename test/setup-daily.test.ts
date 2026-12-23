@@ -31,7 +31,7 @@ test("the birthday card has Add a person, and Remove only once there's someone",
 
 test("every menu feature has a setup card that ends with Turn off", () => {
   for (const f of FEATURES) {
-    if (f.key === "birthdays" || f.key === "forms") continue;
+    if (f.key === "birthdays" || f.key === "forms" || f.key === "library") continue; // their own cards (library: saves.test.ts)
     const card = featureCard(f.key, "g", info);
     assert.ok(card, `${f.key} has a card`);
     const last = card!.components[0]!.toJSON().components.at(-1)!;

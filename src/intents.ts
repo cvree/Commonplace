@@ -18,7 +18,7 @@ export interface CommandCall {
 // ───────────────────────── the command map ─────────────────────────
 
 /**
- * The 13 slash commands group what used to be 29. Each call still lands on the handler it
+ * The 14 slash commands group what used to be 29 (plus /saves). Each call still lands on the handler it
  * always did; this says which one. Internal names (like "help" or "export") pass through.
  */
 export function legacyName(call: Pick<CommandCall, "command" | "group" | "sub"> & { hasQuestion?: boolean }): string {
@@ -202,6 +202,11 @@ export function matchIntent(raw: string, ctx: IntentContext = {}): CommandCall |
   }
   if (/^print( it| me| my day| today| yesterday)?$/.test(t)) return { command: "printout", sub: "now", ...(day === "yesterday" ? { options: { day: "yesterday" } } : {}) };
 
+  // ── Instagram saves ("find that pasta reel I saved" stays a question; the answer looks there too) ──
+  const inSaves = t.match(/^(?:search|find|look)\s+(?:in\s+|through\s+)?my (?:instagram |ig )?saves\s+(?:for\s+)?(.{2,120})$/) ?? t.match(/^(?:search|find|look for)\s+(.{2,120}?)\s+in my (?:instagram |ig )?saves$/);
+  if (inSaves) return { command: "saves", options: { find: inSaves[1]!.trim() } };
+  if (/^(my |open my |show my |show me my )?(instagram|ig) saves$|^(my |open my |show my )saves$|\bsaves library\b/.test(t)) return { command: "saves" };
+
   // ── food ──
   if (
     /\bwhat (did|have) i (eat|eaten|ate|have for)\b|\bwhat i (ate|eat)\b|\bmy (macros|calories|protein|food|meals)\b|^(macros?|calories|food)\b|\bmacros? (for|on|from|today|yesterday)\b|\bhow (much|many) (protein|sugar|calories|carbs|fat|fiber|sodium)\b|\bfood (log|today|yesterday)\b/.test(t)
@@ -308,6 +313,7 @@ export function looksLikeCommand(raw: string): boolean {
 export const AI_ACTIONS: Record<string, { say: string; call: (a: AiArgs) => CommandCall | null }> = {
   paper: { say: "make the printable paper / printout now", call: (a) => ({ command: "printout", sub: "now", ...(a.day === "yesterday" ? { options: { day: "yesterday" } } : {}) }) },
   paper_schedule: { say: "get the paper by DM every morning or evening, or stop it (when: morning|evening|off)", call: (a) => ({ command: "printout", sub: "schedule", options: { every_day: a.when === "morning" ? "morning" : a.when === "off" ? "off" : "evening" } }) },
+  saves: { say: "open their Instagram saves library, or search it (value = what to find)", call: (a) => ({ command: "saves", ...(a.value ? { options: { find: a.value } } : {}) }) },
   food: { say: "show what they ate on a day, with calories and protein (day)", call: (a) => ({ command: "macro", ...(a.day ? { options: { day: a.day } } : {}) }) },
   day: { say: "show their day: habits, saves, reminders (day: today|yesterday)", call: (a) => ({ command: "timeline", ...(a.day === "yesterday" ? { options: { day: "yesterday" } } : {}) }) },
   week_recap: { say: "post their weekly recap", call: () => ({ command: "recap", sub: "now" }) },
@@ -414,6 +420,7 @@ export const PANEL: { key: string; label: string; emoji: string; call: CommandCa
   { key: "screen", label: "Screen time", emoji: "📱", call: { command: "screentime", sub: "week", options: { days: 7 } } },
   { key: "games", label: "Game time", emoji: "🎮", call: { command: "games", sub: "week", options: { days: 7 } } },
   { key: "charts", label: "Charts", emoji: "📈", call: { command: "checkin", sub: "chart", options: { days: 30 } } },
+  { key: "saves", label: "IG saves", emoji: "🔖", call: { command: "saves" } },
   { key: "birthdays", label: "Birthdays", emoji: "🎂", call: { command: "birthdays", sub: "list" } },
   { key: "calendar", label: "Calendar", emoji: "📆", call: { command: "calendar", sub: "week" } },
   { key: "systems", label: "Life systems", emoji: "🧭", call: { command: "checkin", group: "life", sub: "board" } },

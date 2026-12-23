@@ -3,7 +3,7 @@ import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from "discord.j
 
 // Slash commands are optional extras. Everyday use needs none of them: plain words work too
 // ("print my paper", "what did I eat yesterday"), and /dodo shows every feature as a button.
-// 13 commands, grouped by what they're for. src/intents.ts maps each one to its handler.
+// 14 commands, grouped by what they're for. src/intents.ts maps each one to its handler.
 export const commandData = [
   new SlashCommandBuilder()
     .setName("dodo")
@@ -218,6 +218,11 @@ export const commandData = [
     .setDescription("A day's food from your posts: calories, protein, sugar and more (only you see it)")
     .addStringOption((o) => o.setName("day").setDescription("Like 12.19, 12/19/2026, today or yesterday (no year = the most recent one)"))
     .addBooleanOption((o) => o.setName("share").setDescription("Post it in the channel instead of just to you")),
+  new SlashCommandBuilder()
+    .setName("saves")
+    .setDescription("Your Instagram saves: folders, search by meaning, and bringing them over (only you see them)")
+    .addStringOption((o) => o.setName("find").setDescription("Search your saves, like: that pasta reel").setMaxLength(200))
+    .addAttachmentOption((o) => o.setName("file").setDescription("Instagram's download file (.zip or saved_posts.json)")),
   new SlashCommandBuilder()
     .setName("timeline")
     .setDescription("Your day in one view: habits, saves, reminders, games, screen time")

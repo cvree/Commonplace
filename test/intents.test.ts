@@ -39,9 +39,9 @@ function assertTypable(call: CommandCall): void {
   for (const o of opts.filter((x) => x.required)) assert.ok(call.options && o.name in call.options, `${describeCall(call)}: missing ${o.name}`);
 }
 
-test("13 commands, none over Discord's limits", () => {
-  assert.equal(cmds.length, 13);
-  assert.equal(new Set(cmds.map((c) => c.name)).size, 13);
+test("14 commands, none over Discord's limits", () => {
+  assert.equal(cmds.length, 14);
+  assert.equal(new Set(cmds.map((c) => c.name)).size, 14);
   const walk = (opts: Opt[] = [], where: string) => {
     assert.ok(opts.length <= 25, `${where} has more than 25 options`);
     for (const o of opts) walk(o.options, `${where} ${o.name}`);
@@ -128,6 +128,8 @@ const SAYS: [string, CommandCall][] = [
   ["what can you do?", { command: "dodo" }],
   ["status", { command: "status" }],
   ["export everything", { command: "export" }],
+  ["my instagram saves", { command: "saves" }],
+  ["search my saves for pasta reel", { command: "saves", options: { find: "pasta reel" } }],
 ];
 
 test("plain words become the command a person would have typed", () => {
